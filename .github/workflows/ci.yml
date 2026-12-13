@@ -94,4 +94,24 @@ jobs:
 
       # No AWS credentials are configured: the suite never calls Bedrock or the network.
       - name: Run tests
-        run: uv run --locked --no-sync pytest -q
+        run: uv run --locked --no-sync pytest -q --cov --cov-report=term --cov-report=xml
+
+      - name: Upload coverage artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: coverage
+          path: coverage.xml
+          retention-days: 14
+
+      - name: Coverage summary
+        if: ${{ !cancelled() }}
+        uses: irongut/CodeCoverageSummary@v1.3.0
+        with:
+          filename: coverage.xml
+          format: markdown
+          output: both
+
+      - name: Add coverage summary to job summary
+        if: ${{ !cancelled() }}
+        run: cat code-coverage-results.md >> "$GITHUB_STEP_SUMMARY"
