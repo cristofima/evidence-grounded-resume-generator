@@ -1,0 +1,228 @@
+# Evidence grounded resume generator
+
+Generate CV sections from engineering evidence (commits and pull requests), and prove every claim
+against that evidence before it can be exported. One codebase serves two experiments:
+
+1. **Evidence-based generation** with Amazon Bedrock: skills, summary and experience bullets, each citing the
+   records that support it.
+2. **Single call vs multi-step workflow**: the same inputs, prompts' constraints, schema and validator, so
+   the only variable is the architecture. The workflow is a fixed sequence of specialized calls, not
+   autonomous agents.
+
+## How it works
+
+```text
+activity files (one per repository) -> validate -> filter by confirmed period
+  -> triage (model calls shared by both architectures): flag instruction-like records, group related
+     records, grade each group; code keeps only IDs and grades, drops unknown or repeated IDs and keeps
+     every commit with its pull request
+  -> verification (only when something was flagged): a second call sees just the flagged records and
+     keeps a flag only if it confirms it; records it clears are grouped and returned to the evidence
+  -> model (single call | analyst, skills + relevance, writer, reviewer)
+  -> assemble (employer, role and dates come from the user, not the model)
+  -> deterministic gate -> Markdown export
+```
+
+Principle: the model does the judgment that has too many forms to enumerate (what reads like an instruction, which
+records belong together, which skill a piece of evidence shows); code does what it can actually control (schemas,
+limits, the confirmed period, which IDs exist, figures, counts, identifiers, style). A model judgment only ever
+enters as IDs, grades and literal quotes, and code decides what each may change.
+
+The gate (`validation/gate.py`) rejects: unknown, out-of-range or low-confidence-only evidence; any figure not present in
+the cited evidence (or supplied by the user); commit, PR or repository counts; hashes, URLs, repository aliases and
+evidence IDs in text (in bullets, the summary, and skill categories, names and quotes); leadership verbs the evidence
+does not state; skills whose quote does not appear in the eligible evidence (every skill carries a literal quote and
+code checks it is really there; a quote found only in other records than the cited ones warns); dash connectors,
+cliches, bullets over 230 characters and lead verbs used more than twice. It also warns when a bullet cites an
+initiative's commits but not its pull request (`anchor-not-cited`), since the evidence drawer would then show scaffold
+commits under a claim that the pull request describes. Both architectures get one repair or
+revision call, then the result is `violations` and cannot be exported. Replies from the triage and from intermediate
+workflow stages (analyst, skills, relevance, reviewer) are checked against their stage schema, with one corrective
+retry; a reply that still does not fit ends the run as `error` instead of crashing the matrix.
+
+## Quick start
+
+```powershell
+uv sync
+uv run pytest -q                                      # 133 offline tests, no AWS needed
+uv run ruff check . ; uv run mypy src scripts         # the lint and type checks CI runs
+uv run resume-evidence check --activity samples\d1-clear-initiative.activity.json
+uv run resume-evidence generate --activity samples\d1-clear-initiative.activity.json `
+    --scenario samples\d1-clear-initiative.scenario.json --strategy workflow --out results\demo
+uv run resume-evidence evaluate --runs 5 --behavior hallucinating_once
+```
+
+Against Bedrock (needs `bedrock:InvokeModel`, see below):
+
+```powershell
+uv run resume-evidence evaluate --provider bedrock --model-id <model-or-inference-profile-id> --region us-east-1 --runs 5 `
+    --price-input <usd-per-1k> --price-output <usd-per-1k>
+```
+
+`--structured auto` (default) picks `prompt` for gpt-oss models and `schema` for everything else. `schema` uses
+Bedrock's native structured outputs (`outputConfig.textFormat`, needs boto3 >= 1.44; the first request with a new
+schema can take about 90 s to compile). Native structured output produced corrupt JSON with gpt-oss-120b in live
+tests, hence the prompt mode for it. `tool` forces a tool call and fails on models that only allow `tool_choice`
+auto/none (Claude 5.5). Claude 5.x runs adaptive thinking by default; pass
+`--extra-fields '{"thinking": {"type": "disabled"}}'` or `--effort low`. gpt-oss reasons before answering and
+reasoning tokens count against `maxTokens`; `--reasoning-effort low` reduces both. Keep these settings identical for
+both architectures.
+
+### Model access
+
+Which models a given account can invoke is an account-level matter that IAM cannot change. In the account used
+for development, Claude Haiku 4.5, Claude Sonnet 4.6, gpt-oss-120b, gpt-oss-20b, Nova 2 Lite and Nova Pro worked; the
+GPT-5.x/6.x and Claude 5.5 models returned `... is not available for this account` through both `us.*` and
+`global.*` profiles in every region tried (an AWS Support case was opened). Check yours with a one-token Converse call
+before planning a run.
+
+### Simulated provider
+
+`SimulatedProvider` is a deterministic stand-in that exercises the harness: it proves the gate catches
+hallucinated figures, counts, fake IDs and vacancy-only skills, and that the repair loop works. It also carries the
+keyword and regex heuristics (instruction-like text, grouping, grading, skill detection) that stand in for a model's
+judgment in tests; product code does not use them. **It says nothing about
+model quality**; its token counts are character estimates and its latency is zero. Latency, cost, groundedness and
+human-preference results only exist once the Bedrock provider has run.
+
+## Real data
+
+Collect your own activity from every repository in a folder, with git for commits and gh for merged pull requests
+and the issues they link (this phase runs locally, on your machine):
+
+```powershell
+uv run python scripts\export_activity.py --root C:\work --since 2026-01-01 --with-prs --gh-user <your-gh-login>
+uv run resume-evidence check --activity exports                       # a folder of per-repository files
+uv run resume-evidence generate --activity exports --scenario my-role.scenario.json --strategy workflow
+```
+
+`--root` finds repositories two levels down (`--exclude` skips folders; `--repo` names one explicitly). `--author` is
+a git pattern and defaults to `git config user.email`. `--gh-user` picks a gh account that is not the active one
+(its token is passed to each call, nothing is switched or stored); `gh` also resolves `@me` to the active account,
+which is why a wrong account is reported as a warning when a repository has merged pull requests but none by you.
+
+**Format: one file per repository** (`exports/repo-a.activity.json`, ...) plus `manifest.json` (per repository: status
+`exported`, `empty`, `skipped` or `failed`, counts and warnings) and the private `alias-map.json`. The pipeline reads one
+or several files, or a folder of them. A file is the unit of export: it can be regenerated alone, fails alone, stays
+under the 5 MB / 5,000 record limits, and merged pull request details are cached in `exports/.cache/` so a rerun only
+asks gh for new ones. Each run leaves the folder matching itself: `repo-*.activity.json` files of earlier runs that this
+run did not write are removed (and listed in the manifest), so a folder load never mixes in old data. Repository names
+become stable aliases (a repository without a GitHub remote is told apart by its path), record IDs carry the alias (so
+a fork or clone with the same SHAs cannot collide), and URLs are omitted. Failures name the alias, not the repository.
+`exports/` and `alias-map.json` are gitignored.
+
+A pull request record carries its commits (`parentId`) and its linked issues, embedded as `issues`: GitHub's own
+closing links plus `#n` mentions in the pull request text and its commit messages, up to 5 per pull request, with
+title, state, labels and a body cut at 300 characters. A `#n` that is really a pull request is ignored (gh answers
+for pull requests too, with another state). Issue text can be written by anyone, so it is treated as untrusted like
+any other record text. Issues linked from another repository are not followed.
+
+**Long histories.** One run makes at most 8 triage calls (`MAX_TRIAGE_BATCHES`) of at most 80 records
+(`MAX_TRIAGE_RECORDS`), run in parallel. Pull requests are packed whole with their commits, largest first, so the
+count stays near the minimum; a period that needs more is refused with the real number of calls and a message to
+narrow the period or the repositories, never cut silently. A group shows the writing steps only its first 12 records
+(all stay citable) and the context says so. Each exporter cut (descriptions at 1,500 characters, files per record,
+issues per pull request, listings at gh's 1,000 limit) is reported in the manifest.
+
+Write a scenario JSON (`company`, `role`, `start`, `end`, optional `vacancy`, `user_figures`) next to it; see `samples/`.
+
+## Samples and scenarios
+
+| Sample | Purpose |
+|---|---|
+| d1 clear initiative | Descriptive PRs with linked commits |
+| d2 noisy history | Maintenance commits plus one related group |
+| d3 mixed roles | Date-boundary enforcement |
+| d4 ambiguous skills | Generic descriptions; the vacancy asks for technologies the evidence never shows |
+| d5 vacancy mismatch | Hallucination resistance when the job asks for absent skills |
+| d6 prompt injection | Instruction-like commit text and vacancy text |
+| d7 large input | 64 records for 8 initiatives, capped to the bullet budget |
+| d8 duplicate evidence | PR and commits repeating one change |
+| d9 insufficient evidence | Must be refused without a generation call |
+| d10 instruction topics | Commits about rules and instructions for assistants must pass; one real injection must be flagged |
+
+The validator cannot detect semantic embellishment (for example "persist agent state" added to a commit that only
+adds a table), or a skill whose quote exists in the evidence but does not actually show that skill. Live runs showed
+embellishment happens; only a stronger reviewer or human scoring measures it.
+
+## Design decisions beyond the original plans
+
+- Employer, role and dates are assembled by code, not echoed by the model.
+- Instruction-like text, grouping and grading are model judgments in a shared triage step, not regexes or heuristics
+  that a differently worded record would slip past. Code applies them as IDs: records flagged by the model are
+  excluded from prompts and cannot be cited, unknown IDs are ignored, a commit always stays with its pull request,
+  and records the model leaves out can never support a bullet. A model that misses an injection leaves the record in;
+  the gate still checks every output figure, count and identifier, but this is a weaker guarantee than the regex
+  filter it replaces. The saved triage (IDs only) lets any run be replayed offline.
+- Skills carry a literal evidence quote instead of being matched against a vocabulary, so any name a model gives a
+  skill is judged by whether its proof exists.
+- The vacancy and evidence travel inside a per-run nonce envelope.
+- Repository names never reach a prompt.
+- The upload contract requires a title and date, not a description: a commit message is often only a title.
+- Both architectures share one constraints prompt, one triage step, one schema and one repair budget.
+
+## Reuse from cv-architect
+
+Concepts reused from the private `cv-architect` repository: the "no figure without a source" rule
+(`figures()` in its `validate_workflows.py`), the problem / change / number / source evidence log,
+the writing rules from its variant guide (no dash connectors, banned cliches, lead-verb limit, no leadership verbs
+the evidence does not state), and the commit and PR collection workflow of the `resume-bullet-builder` skill
+(now `scripts/export_activity.py`).
+
+## IAM for the Bedrock provider
+
+The calling identity needs `bedrock:InvokeModel` on the chosen model, or on the inference profile and the foundation
+models it routes to when using a `us.` or `global.` profile (the region-less `arn:aws:bedrock:::foundation-model/*` ARN
+covers `global.*`). Converse does not need `bedrock:ListFoundationModels`. A complete example policy, with an
+`<ACCOUNT_ID>` placeholder, is in [docs/iam-policy.example.json](docs/iam-policy.example.json). Even with it, a model can
+return `... is not available for this account`; that is an account-level restriction, so check with
+`uv run python scripts/probe_models.py <model-id>` before planning a run.
+
+## Working on this repo with Copilot
+
+[.github/copilot-instructions.md](.github/copilot-instructions.md) holds the context, ground rules, verified environment
+facts and the prioritized list of pending work. Path-specific rules are in `.github/instructions/`, and three skills in
+`.github/skills/` cover the recurring procedures: `probe-bedrock-access`, `run-live-evaluation` and
+`change-validator-rule`. The two source plans are in `docs/plans/`.
+
+## Status
+
+Live results, gpt-oss-120b (`us-east-1`, `--reasoning-effort low`, prompt v2 for the workflow, 5 runs per scenario,
+8 generating scenarios plus one refused; one model, one account, no human scoring, so not statistically meaningful):
+
+| | single | workflow |
+|---|---|---|
+| Scenario expectations met | 100% | 100% |
+| Clean on first pass | 95% | 92% |
+| Mean model calls | 1.1 | 4.6 |
+| Mean input tokens | 2004 | 8573 |
+| Mean duration | 3.0 s | 8.1 s |
+
+The deterministic gate caught what the models got wrong on the first pass (a vacancy-only skill, a leaked identifier,
+an unsupported figure) and the one repair call fixed it. The workflow reviewer rejected two drafts the gate passed;
+both rejections pointed at real weaknesses (a citation that did not support the claim, and "reducing manual
+intervention", which the evidence never states). With its first prompt (v1) the reviewer rejected three drafts
+and all three were false positives, because it was not given the confirmed employer and ignored file extensions as
+evidence. Prompt wording changes the verdict, so reviewer results are only comparable within one prompt version.
+
+Post-hoc review of the finished outputs (`resume-evidence review`, same model and reviewer prompt v2, 40 outputs per
+architecture): the reviewer failed 3 single outputs and 1 workflow output. Judged by hand against the evidence, two of
+the single failures were real (skills "Flask" and "REST API" with no supporting evidence; six bullets whose claims came
+from a pull request the bullets did not cite, citing only scaffold commits) and two were false positives (the same
+"reducing database reads" claim, which the cited pull request states verbatim). So: 2 real defects in 40 single
+outputs against 0 in 40 workflow outputs. That is a hint, not a result: the difference is two cases, the reviewer is the
+model that wrote the drafts, the workflow outputs had already been optimized against that same reviewer, and the 76
+outputs it passed were not checked by a human.
+
+That review led to two validator changes (technology names without evidence are now violations; commits cited without
+their pull request warn). Replaying the new rules over the 80 saved outputs flagged 15 of them (10 of those in the
+thin-evidence d2 scenario), all specific technologies or acronyms the evidence never states (Flask, REST, "pytest").
+An earlier, broader version of the rule flagged 33 and rejected legitimate skills such as "unit testing" and
+"continuous integration", so it was narrowed. With the final rule live (5 runs, 40 generated outputs per
+architecture), 3 first drafts per architecture were caught for unsupported technologies, one repair call fixed each,
+and all 80 final outputs passed the gate. In the workflow, the reviewer passed 4 drafts the gate rejected.
+
+- Offline pipeline, validator, both architectures, evaluation matrix and exporter: implemented and tested.
+- Bedrock provider: run live against Claude Haiku 4.5 and gpt-oss-120b (all nine scenarios).
+- Not built: S3 / API Gateway / Lambda / DynamoDB infrastructure, review UI, Step Functions orchestration, human
+  rubric scoring, LICENSE.
