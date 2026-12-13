@@ -2,8 +2,8 @@ name: CI
 
 on:
   push:
-    branches: ["main"]
-    paths:
+    branches: ["main", "develop", "feature/*", "refactor/*"]
+    paths: &code-paths
       - "src/**"
       - "tests/**"
       - "scripts/**"
@@ -11,17 +11,12 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/ci.yml"
+  # No synchronize: pushes to feature and refactor branches already run through the push trigger, so a pull
+  # request from one of them would otherwise run the same checks twice for every push.
   pull_request:
-    branches: ["main"]
-    types: [opened, reopened, synchronize, ready_for_review]
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "scripts/**"
-      - "samples/**"
-      - "pyproject.toml"
-      - "uv.lock"
-      - ".github/workflows/ci.yml"
+    branches: ["main", "develop"]
+    types: [opened, reopened, ready_for_review]
+    paths: *code-paths
 
 # Cancel in-progress runs for the same branch or pull request.
 concurrency:
@@ -39,12 +34,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        uses: astral-sh/setup-uv@v8.3.2
         with:
           enable-cache: true
           python-version: "3.11"
@@ -61,12 +56,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        uses: astral-sh/setup-uv@v8.3.2
         with:
           enable-cache: true
           python-version: "3.11"
@@ -84,12 +79,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        uses: astral-sh/setup-uv@v8.3.2
         with:
           enable-cache: true
           python-version: "3.11"
