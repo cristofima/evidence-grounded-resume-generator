@@ -11,6 +11,8 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/ci.yml"
+      # Documentation inside the code folders must not trigger a run.
+      - "!**/*.md"
   # No synchronize: pushes to feature and refactor branches already run through the push trigger, so a pull
   # request from one of them would otherwise run the same checks twice for every push.
   pull_request:
