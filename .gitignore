@@ -1,0 +1,11 @@
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+# Real exports and the alias map contain private data; only samples/ is public.
+exports/
+alias-map.json
+results/
+*.pdf
