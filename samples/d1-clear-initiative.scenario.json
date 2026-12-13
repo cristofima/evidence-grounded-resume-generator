@@ -1,0 +1,5 @@
+{
+  "company": "Acme Labs", "role": "Senior AI Engineer", "start": "2026-01", "end": "2026-12",
+  "vacancy": "Senior AI Engineer. Build and evaluate LLM agents on AWS with Python. Experience with Amazon Bedrock, retrieval-augmented generation and CloudWatch observability.",
+  "expect_status": "ok", "min_bullets": 3
+}

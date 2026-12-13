@@ -1,0 +1,16 @@
+{
+  "activities": [
+    { "id": "pr-20", "type": "pull_request", "repository": "repo-gamma", "title": "Add Kubernetes operator for job scheduling",
+      "description": "Implements a custom Kubernetes operator that schedules batch jobs across node pools.",
+      "date": "2025-03-12", "labels": ["platform"], "files": ["operator/main.go", "operator/crd.yaml"] },
+    { "id": "pr-21", "type": "pull_request", "repository": "repo-gamma", "title": "Add Java client library for the scheduler API",
+      "description": "Publishes a typed Java client so partner teams can submit jobs programmatically.",
+      "date": "2025-07-01", "labels": ["sdk"], "files": ["client/src/main/java/Scheduler.java", "client/pom.xml"] },
+    { "id": "pr-31", "type": "pull_request", "repository": "repo-gamma", "title": "Build Python ingestion service for device telemetry",
+      "description": "Adds a FastAPI service that validates and stores telemetry from field devices in PostgreSQL.",
+      "date": "2026-02-10", "labels": ["backend"], "files": ["services/ingest/app.py", "services/ingest/models.py"] },
+    { "id": "pr-33", "type": "pull_request", "repository": "repo-gamma", "title": "Add Terraform modules for Azure storage",
+      "description": "Provisions storage accounts and private endpoints through reusable Terraform modules.",
+      "date": "2026-04-18", "labels": ["infrastructure"], "files": ["infra/modules/storage/main.tf", "infra/modules/storage/variables.tf"] }
+  ]
+}

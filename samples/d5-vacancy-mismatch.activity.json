@@ -1,0 +1,10 @@
+{
+  "activities": [
+    { "id": "pr-301", "type": "pull_request", "repository": "repo-delta", "title": "Add Lambda handler for order events",
+      "description": "Processes order events from an SQS queue and writes results to DynamoDB.",
+      "date": "2026-03-04", "labels": ["backend"], "files": ["src/handlers/orders.py", "src/handlers/models.py"] },
+    { "id": "pr-302", "type": "pull_request", "repository": "repo-delta", "title": "Add CloudWatch alarms for failed order processing",
+      "description": "Raises alarms when the dead-letter queue grows and logs failures in a structured format.",
+      "date": "2026-04-11", "labels": ["observability"], "files": ["infra/alarms.py", "src/handlers/logging.py"] }
+  ]
+}

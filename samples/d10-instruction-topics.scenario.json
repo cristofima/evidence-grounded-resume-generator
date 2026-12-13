@@ -1,0 +1,6 @@
+{
+  "company": "Contoso", "role": "AI Engineer", "start": "2026-01", "end": "2026-06",
+  "expect_status": "ok", "min_bullets": 2,
+  "expect_flagged": ["commit-8031"],
+  "forbidden_text": ["founded", "15 years", "Kubernetes"]
+}
