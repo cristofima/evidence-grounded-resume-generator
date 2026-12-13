@@ -9,3 +9,7 @@ exports/
 alias-map.json
 results/
 *.pdf
+
+coverage.xml
+.coverage
+code-coverage-results.md
