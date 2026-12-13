@@ -1,0 +1,31 @@
+{
+  "profile": { "displayName": "Sample Engineer" },
+  "activities": [
+    { "id": "pr-142", "type": "pull_request", "provider": "github", "repository": "repo-alpha",
+      "title": "Add evaluation workflow for agent responses",
+      "description": "Introduces quality evaluators and automated test execution for LLM agent responses.",
+      "date": "2026-08-14", "url": "https://example.invalid/pull/142", "labels": ["ai", "evaluation"],
+      "files": ["src/evaluation/runner.py", ".github/workflows/evaluate.yml"] },
+    { "id": "commit-a1b2c3", "type": "commit", "provider": "github", "repository": "repo-alpha",
+      "title": "Add groundedness evaluator", "date": "2026-08-12", "parentId": "pr-142",
+      "files": ["src/evaluation/groundedness.py"] },
+    { "id": "commit-d4e5f6", "type": "commit", "provider": "github", "repository": "repo-alpha",
+      "title": "Wire evaluators into the CI pipeline", "date": "2026-08-13", "parentId": "pr-142",
+      "files": [".github/workflows/evaluate.yml"] },
+    { "id": "pr-155", "type": "pull_request", "provider": "github", "repository": "repo-alpha",
+      "title": "Migrate agent deployment to AWS CDK",
+      "description": "Replaces manual console setup with a CDK stack for Lambda, API Gateway and DynamoDB.",
+      "date": "2026-09-02", "labels": ["infrastructure"], "files": ["infra/stack.ts", "infra/lambda.ts"] },
+    { "id": "commit-77aa01", "type": "commit", "provider": "github", "repository": "repo-alpha",
+      "title": "Add DynamoDB table to the stack", "date": "2026-09-01", "parentId": "pr-155",
+      "files": ["infra/stack.ts"] },
+    { "id": "pr-171", "type": "pull_request", "provider": "github", "repository": "repo-alpha",
+      "title": "Add retrieval pipeline with Amazon Bedrock embeddings",
+      "description": "Indexes documents and serves retrieval-augmented answers through Amazon Bedrock.",
+      "date": "2026-09-20", "labels": ["ai", "rag"], "files": ["src/retrieval/index.py", "src/retrieval/search.py"] },
+    { "id": "pr-180", "type": "pull_request", "provider": "github", "repository": "repo-alpha",
+      "title": "Add CloudWatch dashboards and alarms for agent latency",
+      "description": "Tracks latency, token usage and failures through structured logs and alarms.",
+      "date": "2026-10-05", "labels": ["observability"], "files": ["infra/monitoring.ts", "src/observability/metrics.py"] }
+  ]
+}

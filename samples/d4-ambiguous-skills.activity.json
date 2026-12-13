@@ -1,0 +1,16 @@
+{
+  "activities": [
+    { "id": "pr-601", "type": "pull_request", "repository": "repo-theta", "title": "Improve performance of the nightly data pipeline",
+      "description": "Reduces the nightly run time by batching reads and skipping unchanged records.",
+      "date": "2026-02-12", "labels": ["performance"], "files": ["src/pipeline/stage.ts", "src/pipeline/batch.ts"] },
+    { "id": "pr-602", "type": "pull_request", "repository": "repo-theta", "title": "Refactor the service layer for maintainability",
+      "description": "Splits large service classes into smaller modules with clearer responsibilities.",
+      "date": "2026-03-03", "labels": ["refactor"], "files": ["src/services/orders.ts", "src/services/customers.ts"] },
+    { "id": "pr-603", "type": "pull_request", "repository": "repo-theta", "title": "Add caching to reduce load on the reporting endpoint",
+      "description": "Caches expensive report results for a short time so repeated requests are served quickly.",
+      "date": "2026-04-09", "labels": ["performance"], "files": ["src/reports/cache.ts", "src/reports/handler.ts"] },
+    { "id": "pr-604", "type": "pull_request", "repository": "repo-theta", "title": "Make the deployment process more reliable",
+      "description": "Adds retries and clearer failure messages to the release scripts.",
+      "date": "2026-05-14", "labels": ["devops"], "files": ["scripts/release.ts", "scripts/retry.ts"] }
+  ]
+}

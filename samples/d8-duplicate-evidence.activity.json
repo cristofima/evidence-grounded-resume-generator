@@ -1,0 +1,13 @@
+{
+  "activities": [
+    { "id": "pr-501", "type": "pull_request", "repository": "repo-zeta", "title": "Add rate limiting to the public API",
+      "description": "Adds a token-bucket rate limiter in front of the public API and returns standard retry headers.",
+      "date": "2026-02-09", "labels": ["api"], "files": ["src/api/ratelimit.py", "src/api/middleware.py"] },
+    { "id": "c-501a", "type": "commit", "repository": "repo-zeta", "title": "Add rate limiting to the public API", "date": "2026-02-08", "parentId": "pr-501", "files": ["src/api/ratelimit.py"] },
+    { "id": "c-501b", "type": "commit", "repository": "repo-zeta", "title": "Add rate limiting to the public API", "date": "2026-02-08", "parentId": "pr-501", "files": ["src/api/middleware.py"] },
+    { "id": "c-501c", "type": "commit", "repository": "repo-zeta", "title": "add rate limiting to the public api", "date": "2026-02-09", "parentId": "pr-501" },
+    { "id": "pr-502", "type": "pull_request", "repository": "repo-zeta", "title": "Migrate session storage to Redis",
+      "description": "Moves user sessions from in-memory storage to Redis so instances can scale horizontally.",
+      "date": "2026-03-15", "labels": ["scalability"], "files": ["src/session/store.py", "src/session/redis.py"] }
+  ]
+}

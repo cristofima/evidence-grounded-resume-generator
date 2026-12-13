@@ -1,0 +1,211 @@
+"""The two architectures under comparison. Both share ingestion, prompts' constraints, schema and validator."""
+
+from __future__ import annotations
+
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from ..contracts.schemas import STAGE_SCHEMAS
+from ..evidence.context import MAX_TRIAGE_RECORDS, RunContext
+from ..evidence.triage import Triage, TriageGroup
+from ..models.base import ModelProvider, ProviderError
+from ..models.metering import Meter
+from ..validation.gate import Report, assemble, validate_output
+from .prompts import render_user, system_for
+
+
+@dataclass
+class RunResult:
+    strategy: str
+    status: str  # ok | violations | insufficient_evidence | error
+    output: dict[str, Any] | None = None
+    report: Report | None = None
+    meter: Meter = field(default_factory=Meter)
+    first_pass_clean: bool = False
+    first_pass_codes: list[str] = field(default_factory=list)
+    review: dict[str, Any] | None = None  # reviewer verdict on the first draft, workflow only
+    triage: Triage | None = None  # shared judgments (IDs and grades only); enough to replay the context offline
+    gaps: list[str] = field(default_factory=list)
+    error: str | None = None
+    duration_ms: float = 0.0
+
+    @property
+    def schema_valid(self) -> bool:
+        return self.report.schema_valid if self.report else False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "strategy": self.strategy, "status": self.status, "output": self.output,
+            "violations": [str(i) for i in self.report.violations] if self.report else [],
+            "warnings": [str(i) for i in self.report.warnings] if self.report else [],
+            "vacancyGaps": self.gaps, "firstPassClean": self.first_pass_clean,
+            "firstPassCodes": self.first_pass_codes, "review": self.review, "error": self.error,
+            "triage": self.triage.to_dict() if self.triage else None,
+            "metrics": {
+                "invocations": self.meter.invocations, "retries": self.meter.retries,
+                "inputTokens": self.meter.input_tokens, "outputTokens": self.meter.output_tokens,
+                "latencyMsByStage": self.meter.latency_by_stage(), "durationMs": round(self.duration_ms, 1),
+            },
+        }
+
+
+GATED_STAGES = frozenset({"single", "writer"})  # the deterministic gate validates these replies, with better feedback
+MAX_PARALLEL_TRIAGE = 4
+TRIAGE_MAX_TOKENS = 12000  # a reply lists every ID of the batch, and reasoning tokens count against the limit
+
+
+def _call(meter: Meter, provider: ModelProvider, ctx: RunContext, stage: str, payload: dict[str, Any],
+          prompt_stage: str | None = None, max_tokens: int = 4000) -> dict[str, Any]:
+    base = prompt_stage or stage
+    return meter.call(provider, stage, system_for(base), render_user(stage, payload, ctx.nonce), STAGE_SCHEMAS[base],
+                      max_tokens=max_tokens, enforce_schema=base not in GATED_STAGES)
+
+
+def review_draft(meter: Meter, provider: ModelProvider, ctx: RunContext, generation: dict[str, Any]) -> dict[str, Any]:
+    """Reviewer call shared by the workflow and the post-hoc review of finished outputs."""
+    payload = ctx.payload()
+    return _call(meter, provider, ctx, "reviewer",
+                 {"experience": ctx.experience, "clusters": payload["clusters"], "draft": generation,
+                  "allowed_evidence_ids": payload["allowed_evidence_ids"]})
+
+
+def triage_context(meter: Meter, provider: ModelProvider, ctx: RunContext) -> RunContext:
+    """Shared first step of both architectures: model calls judge the candidate records, code applies the result.
+
+    The candidates go in batches (usually one), run in parallel; the returned context keeps the merged judgments in
+    `ctx.triage`, enough to rebuild it offline.
+    """
+    payloads = ctx.triage_payloads()
+    if not payloads:
+        return ctx
+    with ThreadPoolExecutor(max_workers=min(len(payloads), MAX_PARALLEL_TRIAGE)) as pool:
+        replies = list(pool.map(
+            lambda payload: _call(meter, provider, ctx, "triage", payload, max_tokens=TRIAGE_MAX_TOKENS), payloads))
+    triage = verify_flags(meter, provider, ctx, Triage.merge([Triage.from_dict(reply) for reply in replies]))
+    return ctx.with_triage(triage)
+
+
+def verify_flags(meter: Meter, provider: ModelProvider, ctx: RunContext, triage: Triage) -> Triage:
+    """Second look at the records the triage flagged, by a call that sees only those records.
+
+    Large batches made the first pass flag records that talk about rules and instructions without addressing the
+    reader. A flag is kept only if this call confirms it; code ignores IDs it did not flag. A record it clears is
+    grouped and graded here, since the first pass did not place it. Costs no call when nothing was flagged, and if the
+    verification itself fails the flags stay (an unverified flag keeps a record out, never in).
+    """
+    wanted = set(triage.flagged_ids)
+    flagged = [record for record in ctx.candidates if record.id in wanted]
+    if not flagged:
+        return triage
+    confirmed: set[str] = set()
+    groups = list(triage.groups)
+    try:
+        for start in range(0, len(flagged), MAX_TRIAGE_RECORDS):
+            batch = flagged[start:start + MAX_TRIAGE_RECORDS]
+            ids = {record.id for record in batch}
+            payload = {"vacancy": None, "records": [record.triage_record() for record in batch]}
+            reply = Triage.from_dict(_call(meter, provider, ctx, "verify", payload, max_tokens=TRIAGE_MAX_TOKENS))
+            kept = ids & set(reply.flagged_ids)
+            confirmed |= kept
+            for group in reply.groups:
+                members = tuple(i for i in group.evidence_ids if i in ids - kept)
+                if members:
+                    groups.append(TriageGroup(members, group.quality))
+    except ProviderError:
+        return triage
+    released = tuple(i for i in triage.flagged_ids if i in wanted and i not in confirmed)
+    return Triage(tuple(i for i in triage.flagged_ids if i in confirmed), tuple(groups),
+                  triage.unmet_requirements, released)
+
+
+def _finish(result: RunResult, ctx: RunContext, started: float, generation: dict[str, Any]) -> RunResult:
+    result.output = assemble(generation, ctx)
+    result.report = validate_output(result.output, ctx)
+    result.status = "ok" if result.report.ok else "violations"
+    result.gaps = list(result.triage.unmet_requirements) if result.triage else []
+    result.duration_ms = (time.perf_counter() - started) * 1000
+    return result
+
+
+def _insufficient(result: RunResult, ctx: RunContext, started: float) -> RunResult:
+    result.status = "insufficient_evidence"
+    result.output = {"professionalSummary": None, "skills": [],
+                     "experience": {**ctx.experience, "bullets": []}, "warnings": list(ctx.notes)}
+    result.duration_ms = (time.perf_counter() - started) * 1000
+    return result
+
+
+def run_single(ctx: RunContext, provider: ModelProvider) -> RunResult:
+    """Architecture A: triage, then one generation call, one deterministic gate, at most one repair call."""
+    started, result = time.perf_counter(), RunResult("single", "error")
+    try:
+        ctx = triage_context(result.meter, provider, ctx)
+        result.triage = ctx.triage
+        if ctx.status != "ok":
+            return _insufficient(result, ctx, started)
+        payload = ctx.payload()
+        generation = _call(result.meter, provider, ctx, "single", payload)
+        report = validate_output(assemble(generation, ctx), ctx)
+        result.first_pass_clean = report.ok
+        result.first_pass_codes = sorted(report.codes)
+        if not report.ok:
+            repair = {**payload, "violations": [str(i) for i in report.violations], "previous": generation}
+            generation = _call(result.meter, provider, ctx, "single-repair", repair, prompt_stage="single")
+        return _finish(result, ctx, started, generation)
+    except ProviderError as error:
+        result.error, result.duration_ms = str(error), (time.perf_counter() - started) * 1000
+        return result
+
+
+def run_workflow(ctx: RunContext, provider: ModelProvider) -> RunResult:
+    """Architecture B: triage, analyst, parallel skills and relevance, writer, reviewer, at most one revision.
+
+    A fixed sequence of specialized model calls: a workflow, not autonomous multi-agent delegation.
+    """
+    started, result = time.perf_counter(), RunResult("workflow", "error")
+    meter = result.meter
+    try:
+        ctx = triage_context(meter, provider, ctx)
+        result.triage = ctx.triage
+        if ctx.status != "ok":
+            return _insufficient(result, ctx, started)
+        payload = ctx.payload()
+        analysis = _call(meter, provider, ctx, "analyst", payload)
+        valid = ctx.allowed_ids
+        analysis["clusters"] = [
+            {**c, "evidenceIds": [i for i in c["evidenceIds"] if i in valid]} for c in analysis["clusters"]]
+        analysis["clusters"] = [c for c in analysis["clusters"] if c["evidenceIds"]]
+
+        branches: dict[str, Callable[[], dict[str, Any]]] = {
+            "skills": lambda: _call(meter, provider, ctx, "skills", payload)}
+        if ctx.vacancy:
+            branches["relevance"] = lambda: _call(meter, provider, ctx, "relevance", payload)
+        with ThreadPoolExecutor(max_workers=len(branches)) as pool:
+            futures = {name: pool.submit(fn) for name, fn in branches.items()}
+            parts = {name: future.result() for name, future in futures.items()}
+
+        writer_payload = {**payload, "analysis": analysis, "skills": parts["skills"]}
+        if "relevance" in parts:
+            writer_payload["rankings"] = parts["relevance"]
+        draft = _call(meter, provider, ctx, "writer", writer_payload)
+
+        review = review_draft(meter, provider, ctx, draft)
+        report = validate_output(assemble(draft, ctx), ctx)
+        result.review = {"verdict": review["verdict"], "issues": review["issues"],
+                         "gateClean": report.ok}
+        result.first_pass_clean = report.ok and review["verdict"] == "pass"
+        result.first_pass_codes = sorted(report.codes)
+        if not result.first_pass_clean:
+            issues = [str(i) for i in report.violations] + [i["problem"] for i in review["issues"]]
+            draft = _call(meter, provider, ctx, "writer-revision",
+                          {**writer_payload, "revision_issues": issues, "previous": draft}, prompt_stage="writer")
+        return _finish(result, ctx, started, draft)
+    except ProviderError as error:
+        result.error, result.duration_ms = str(error), (time.perf_counter() - started) * 1000
+        return result
+
+
+STRATEGIES: dict[str, Callable[[RunContext, ModelProvider], RunResult]] = {
+    "single": run_single, "workflow": run_workflow}

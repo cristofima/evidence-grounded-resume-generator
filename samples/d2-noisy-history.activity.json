@@ -1,0 +1,16 @@
+{
+  "activities": [
+    { "id": "c-001", "type": "commit", "repository": "repo-beta", "title": "bump dependencies", "date": "2026-02-01", "files": ["package-lock.json"] },
+    { "id": "c-002", "type": "commit", "repository": "repo-beta", "title": "fix typo", "date": "2026-02-02", "files": ["README.md"] },
+    { "id": "c-003", "type": "commit", "repository": "repo-beta", "title": "Merge branch main", "date": "2026-02-03" },
+    { "id": "c-004", "type": "commit", "repository": "repo-beta", "title": "wip", "date": "2026-02-04" },
+    { "id": "c-005", "type": "commit", "repository": "repo-beta", "title": "format code", "date": "2026-02-05", "files": ["src/app.py"] },
+    { "id": "c-006", "type": "commit", "repository": "repo-beta", "title": "lint fixes", "date": "2026-02-06", "files": ["src/app.py"] },
+    { "id": "c-007", "type": "commit", "repository": "repo-beta", "title": "update dependencies", "date": "2026-02-07" },
+    { "id": "c-008", "type": "commit", "repository": "repo-beta", "title": "tweak config", "date": "2026-02-08", "files": ["config.yaml"] },
+    { "id": "c-101", "type": "commit", "repository": "repo-beta", "title": "Implement invoice export endpoint", "date": "2026-03-02", "files": ["src/billing/export.py"] },
+    { "id": "c-102", "type": "commit", "repository": "repo-beta", "title": "Add pagination to invoice export", "date": "2026-03-03", "files": ["src/billing/export.py", "tests/billing/test_export.py"] },
+    { "id": "c-103", "type": "commit", "repository": "repo-beta", "title": "Handle empty invoice lists in export", "date": "2026-03-04", "files": ["src/billing/export.py"] },
+    { "id": "c-104", "type": "commit", "repository": "repo-beta", "title": "fix", "date": "2026-03-05" }
+  ]
+}

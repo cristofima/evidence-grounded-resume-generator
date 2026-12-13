@@ -1,0 +1,3 @@
+Task: in one step, select the most relevant evidence groups, consolidate related activity, infer supported skills, and write the professional summary (null unless at least two evidence groups exist), up to payload.max_bullets experience bullets and categorized skills.
+Order bullets with the strongest outcome first. If payload.vacancy is present, prefer groups relevant to it.
+If payload.violations is present, this is a repair: fix exactly those problems and change nothing else.

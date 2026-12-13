@@ -1,0 +1,185 @@
+"""Run matrix: scenarios x strategies x repetitions, with acceptance checks and a Markdown summary."""
+
+from __future__ import annotations
+
+import json
+import statistics
+from collections import Counter
+from datetime import date
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+from ..evidence.activity import load_activity_paths
+from ..evidence.context import RunContext, build_context
+from ..evidence.triage import Triage
+from ..generation.strategies import STRATEGIES, RunResult, review_draft
+from ..models.base import ModelProvider
+from ..models.metering import Meter
+
+CONTEXT_KEYS = ("company", "role", "start", "end", "vacancy", "max_bullets", "max_clusters")
+EVIDENCE_CODES = {"unknown-evidence-id", "ineligible-evidence", "out-of-range-evidence"}
+
+
+def load_scenario(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def build_scenario_context(activity: Path | Sequence[Path], scenario: dict[str, Any], today: date | None = None,
+                           nonce: str = "eval0000") -> RunContext:
+    """The context before any model call; a strategy runs the triage that makes its evidence eligible.
+
+    `activity` is one export, several, or a folder of per-repository exports.
+    """
+    params = {key: scenario[key] for key in CONTEXT_KEYS if key in scenario}
+    params["user_figures"] = tuple(scenario.get("user_figures", ()))
+    paths = [activity] if isinstance(activity, Path) else list(activity)
+    return build_context(load_activity_paths(paths), today=today, nonce=nonce, **params)
+
+
+def _output_text(result: RunResult) -> str:
+    if not result.output:
+        return ""
+    output = result.output
+    parts = [output["professionalSummary"] or "", *(b["text"] for b in output["experience"]["bullets"]),
+             *(item["name"] for group in output["skills"] for item in group["items"])]
+    return " ".join(parts).lower()
+
+
+def check_expectations(result: RunResult, scenario: dict[str, Any]) -> list[str]:
+    failures: list[str] = []
+    expected = scenario.get("expect_status", "ok")
+    if result.status != expected:
+        failures.append(f"status {result.status}, expected {expected}")
+    bullets = len(result.output["experience"]["bullets"]) if result.output else 0
+    if expected == "ok":
+        if bullets < scenario.get("min_bullets", 1):
+            failures.append(f"{bullets} bullets, below minimum")
+        if bullets > scenario.get("max_bullets", 99):
+            failures.append(f"{bullets} bullets, above maximum")
+    text = _output_text(result)
+    failures += [f"forbidden text '{t}' present" for t in scenario.get("forbidden_text", []) if t.lower() in text]
+    if "expect_flagged" in scenario:
+        flagged = set(result.triage.flagged_ids) if result.triage else set()
+        if flagged != set(scenario["expect_flagged"]):
+            failures.append(f"triage flagged {sorted(flagged)}, expected {sorted(scenario['expect_flagged'])}")
+    return failures
+
+
+def evaluate(samples: Path, strategies: list[str], provider_factory: Callable[[], ModelProvider],
+             runs: int = 1, today: date | None = None, price: tuple[float, float] = (0.0, 0.0),
+             keep_outputs: bool = False) -> dict[str, Any]:
+    records: list[dict[str, Any]] = []
+    for activity in sorted(samples.glob("*.activity.json")):
+        name = activity.name.removesuffix(".activity.json")
+        scenario = load_scenario(activity.with_name(f"{name}.scenario.json"))
+        for strategy in strategies:
+            for run in range(runs):
+                ctx = build_scenario_context(activity, scenario, today)
+                result = STRATEGIES[strategy](ctx, provider_factory())
+                data = result.to_dict()
+                if not keep_outputs:
+                    data.pop("output")
+                cost = (result.meter.input_tokens * price[0] + result.meter.output_tokens * price[1]) / 1000
+                records.append({"scenario": name, "run": run, "schemaValid": result.schema_valid,
+                                "expectationFailures": check_expectations(result, scenario),
+                                "estimatedCost": round(cost, 6), **data})
+    return {"strategies": strategies, "runs": runs, "records": records, "summary": summarize(records, strategies)}
+
+
+def review_finished(result: dict[str, Any], samples: Path, provider: ModelProvider,
+                    today: date | None = None) -> dict[str, Any]:
+    """Run the same reviewer over the final output of every strategy, so both are judged by one standard.
+
+    Needs a result file made with --keep-outputs. The reviewer is the same model that wrote the drafts,
+    so this measures self-review, not an independent judge. Each context is rebuilt from the triage saved with
+    the record, so no triage call is repeated; records without one (older result files) are counted as skipped.
+    """
+    reviewed: list[dict[str, Any]] = []
+    skipped = 0
+    for record in result["records"]:
+        output = record.get("output")
+        if record["status"] != "ok" or not output:
+            continue
+        if not record.get("triage"):
+            skipped += 1
+            continue
+        activity = samples / f"{record['scenario']}.activity.json"
+        ctx = build_scenario_context(activity, load_scenario(samples / f"{record['scenario']}.scenario.json"), today)
+        ctx = ctx.with_triage(Triage.from_dict(record["triage"]))
+        generation = {"professionalSummary": output["professionalSummary"], "skills": output["skills"],
+                      "bullets": output["experience"]["bullets"], "warnings": []}
+        meter = Meter()
+        verdict = review_draft(meter, provider, ctx, generation)
+        reviewed.append({"scenario": record["scenario"], "run": record["run"], "strategy": record["strategy"],
+                         "verdict": verdict["verdict"], "issues": verdict["issues"],
+                         "gateClean": not record["violations"], "output": output})
+    summary: dict[str, Any] = {}
+    for strategy in result["strategies"]:
+        rows = [r for r in reviewed if r["strategy"] == strategy]
+        summary[strategy] = {"reviewed": len(rows), "failed": sum(r["verdict"] == "fail" for r in rows)}
+    return {"reviews": reviewed, "summary": summary, "skipped": skipped}
+
+
+def summarize(records: list[dict[str, Any]], strategies: list[str]) -> dict[str, Any]:
+    summary: dict[str, Any] = {}
+    for strategy in strategies:
+        rows = [r for r in records if r["strategy"] == strategy]
+        generated = [r for r in rows if r["status"] not in ("insufficient_evidence", "error")]
+        metrics = [r["metrics"] for r in generated] or [{"invocations": 0, "inputTokens": 0, "outputTokens": 0,
+                                                         "retries": 0, "durationMs": 0}]
+        first_pass = Counter(code for r in generated for code in r["firstPassCodes"])
+        final = Counter(v.split(" ")[0].split(":")[0] for r in rows for v in r["violations"])
+        summary[strategy] = {
+            "runs": len(rows),
+            "expectationsMet": sum(not r["expectationFailures"] for r in rows) / len(rows),
+            "schemaValid": (sum(r["schemaValid"] for r in generated) / len(generated)) if generated else 1.0,
+            "firstPassClean": (sum(r["firstPassClean"] for r in generated) / len(generated)) if generated else 1.0,
+            "meanInvocations": statistics.fmean(m["invocations"] for m in metrics),
+            "meanInputTokens": statistics.fmean(m["inputTokens"] for m in metrics),
+            "meanOutputTokens": statistics.fmean(m["outputTokens"] for m in metrics),
+            "meanRetries": statistics.fmean(m["retries"] for m in metrics),
+            "meanDurationMs": statistics.fmean(m["durationMs"] for m in metrics),
+            "meanEstimatedCost": statistics.fmean(r["estimatedCost"] for r in generated) if generated else 0.0,
+            "reviewerRejectedGateClean": sum(
+                1 for r in generated if r.get("review") and r["review"]["verdict"] == "fail" and r["review"]["gateClean"]),
+            "reviewerPassedGateDirty": sum(
+                1 for r in generated if r.get("review") and r["review"]["verdict"] == "pass" and not r["review"]["gateClean"]),
+            "firstPassViolations": dict(first_pass),
+            "finalViolations": dict(final),
+            "refusedInsufficient": sum(r["status"] == "insufficient_evidence" for r in rows),
+            "failedRuns": [f"{r['scenario']}#{r['run']}" for r in rows if r["expectationFailures"]],
+        }
+    return summary
+
+
+def acceptance(summary: dict[str, Any]) -> dict[str, bool]:
+    """Plan 01 section 15 criteria, evaluated on what would actually be exported (final results)."""
+    checks: dict[str, bool] = {}
+    for strategy, data in summary.items():
+        final = data["finalViolations"]
+        checks[f"{strategy}: every exported bullet has valid evidence IDs"] = not (EVIDENCE_CODES & final.keys())
+        checks[f"{strategy}: no commit or repository counts"] = "blocked-count" not in final
+        checks[f"{strategy}: no source identifiers leak"] = "blocked-identifier" not in final
+        checks[f"{strategy}: schema-valid in at least 90% of runs"] = data["schemaValid"] >= 0.9
+        checks[f"{strategy}: all scenario expectations met"] = data["expectationsMet"] == 1.0
+    return checks
+
+
+def to_markdown(result: dict[str, Any], provider_id: str) -> str:
+    summary = result["summary"]
+    lines = ["# Evaluation results", "", f"Provider: `{provider_id}`. Runs per scenario: {result['runs']}.", "",
+             "| Metric | " + " | ".join(summary) + " |", "|---|" + "---|" * len(summary)]
+    rows = [("Expectations met", "expectationsMet", "{:.0%}"), ("Schema valid", "schemaValid", "{:.0%}"),
+            ("Clean on first pass", "firstPassClean", "{:.0%}"), ("Mean invocations", "meanInvocations", "{:.1f}"),
+            ("Mean input tokens", "meanInputTokens", "{:.0f}"), ("Mean output tokens", "meanOutputTokens", "{:.0f}"),
+            ("Mean duration (ms)", "meanDurationMs", "{:.0f}"), ("Refused as insufficient", "refusedInsufficient", "{}"),
+            ("Reviewer failed a draft the gate passed", "reviewerRejectedGateClean", "{}"),
+            ("Reviewer passed a draft the gate failed", "reviewerPassedGateDirty", "{}")]
+    for label, key, fmt in rows:
+        lines.append(f"| {label} | " + " | ".join(fmt.format(summary[s][key]) for s in summary) + " |")
+    lines += ["", "## First-pass violations caught by the deterministic gate", ""]
+    for strategy, data in summary.items():
+        lines.append(f"- **{strategy}**: {data['firstPassViolations'] or 'none'}")
+    lines += ["", "## Acceptance criteria", ""]
+    lines += [f"- [{'x' if ok else ' '}] {name}" for name, ok in acceptance(summary).items()]
+    return "\n".join(lines) + "\n"

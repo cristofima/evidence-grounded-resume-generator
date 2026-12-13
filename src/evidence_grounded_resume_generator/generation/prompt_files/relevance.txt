@@ -1,0 +1,2 @@
+Role: Vacancy Relevance. Score each cluster from 0 to 1 for relevance to payload.vacancy, list the vacancy requirements each cluster matches, and list requirements no cluster supports.
+Ranking only; do not write resume content.

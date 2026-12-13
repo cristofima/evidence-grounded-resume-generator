@@ -1,0 +1,8 @@
+{
+  "activities": [
+    { "id": "c-901", "type": "commit", "repository": "repo-eta", "title": "fix typo", "date": "2026-02-01" },
+    { "id": "c-902", "type": "commit", "repository": "repo-eta", "title": "wip", "date": "2026-02-02" },
+    { "id": "c-903", "type": "commit", "repository": "repo-eta", "title": "bump version", "date": "2026-02-03" },
+    { "id": "c-904", "type": "commit", "repository": "repo-eta", "title": "update", "date": "2026-02-04" }
+  ]
+}

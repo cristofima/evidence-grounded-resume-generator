@@ -1,0 +1,738 @@
+{
+ "activities": [
+  {
+   "id": "pr-701",
+   "type": "pull_request",
+   "repository": "repo-iota",
+   "title": "Add Lambda ingestion for partner events",
+   "description": "Ingests partner events from an SQS queue into DynamoDB with idempotent writes.",
+   "date": "2026-01-20",
+   "labels": [
+    "feature"
+   ],
+   "files": [
+    "src/ingest/handler.py",
+    "src/ingest/models.py"
+   ]
+  },
+  {
+   "id": "c-7010",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Scaffold Lambda",
+   "date": "2026-01-10",
+   "parentId": "pr-701",
+   "files": [
+    "src/ingest/handler.py"
+   ]
+  },
+  {
+   "id": "c-7011",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add unit tests for Lambda",
+   "date": "2026-01-11",
+   "parentId": "pr-701",
+   "files": [
+    "src/ingest/models.py"
+   ]
+  },
+  {
+   "id": "c-7012",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Handle empty input in Lambda",
+   "date": "2026-01-12",
+   "parentId": "pr-701",
+   "files": [
+    "src/ingest/handler.py"
+   ]
+  },
+  {
+   "id": "c-7013",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Fix edge case in Lambda",
+   "date": "2026-01-13",
+   "parentId": "pr-701",
+   "files": [
+    "src/ingest/models.py"
+   ]
+  },
+  {
+   "id": "c-7014",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add configuration for Lambda",
+   "date": "2026-01-14",
+   "parentId": "pr-701",
+   "files": [
+    "src/ingest/handler.py"
+   ]
+  },
+  {
+   "id": "c-7015",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Document Lambda",
+   "date": "2026-01-15",
+   "parentId": "pr-701",
+   "files": [
+    "src/ingest/models.py"
+   ]
+  },
+  {
+   "id": "c-7016",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Address review comments for Lambda",
+   "date": "2026-01-16",
+   "parentId": "pr-701",
+   "files": [
+    "src/ingest/handler.py"
+   ]
+  },
+  {
+   "id": "pr-702",
+   "type": "pull_request",
+   "repository": "repo-iota",
+   "title": "Build FastAPI service for account lookups",
+   "description": "Exposes account lookups through a FastAPI service backed by PostgreSQL.",
+   "date": "2026-02-20",
+   "labels": [
+    "feature"
+   ],
+   "files": [
+    "services/accounts/app.py",
+    "services/accounts/db.py"
+   ]
+  },
+  {
+   "id": "c-7020",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Scaffold FastAPI",
+   "date": "2026-02-10",
+   "parentId": "pr-702",
+   "files": [
+    "services/accounts/app.py"
+   ]
+  },
+  {
+   "id": "c-7021",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add unit tests for FastAPI",
+   "date": "2026-02-11",
+   "parentId": "pr-702",
+   "files": [
+    "services/accounts/db.py"
+   ]
+  },
+  {
+   "id": "c-7022",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Handle empty input in FastAPI",
+   "date": "2026-02-12",
+   "parentId": "pr-702",
+   "files": [
+    "services/accounts/app.py"
+   ]
+  },
+  {
+   "id": "c-7023",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Fix edge case in FastAPI",
+   "date": "2026-02-13",
+   "parentId": "pr-702",
+   "files": [
+    "services/accounts/db.py"
+   ]
+  },
+  {
+   "id": "c-7024",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add configuration for FastAPI",
+   "date": "2026-02-14",
+   "parentId": "pr-702",
+   "files": [
+    "services/accounts/app.py"
+   ]
+  },
+  {
+   "id": "c-7025",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Document FastAPI",
+   "date": "2026-02-15",
+   "parentId": "pr-702",
+   "files": [
+    "services/accounts/db.py"
+   ]
+  },
+  {
+   "id": "c-7026",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Address review comments for FastAPI",
+   "date": "2026-02-16",
+   "parentId": "pr-702",
+   "files": [
+    "services/accounts/app.py"
+   ]
+  },
+  {
+   "id": "pr-703",
+   "type": "pull_request",
+   "repository": "repo-iota",
+   "title": "Add CDK stack for the event platform",
+   "description": "Provisions queues, functions and tables through a reusable AWS CDK stack.",
+   "date": "2026-02-20",
+   "labels": [
+    "feature"
+   ],
+   "files": [
+    "infra/stack.ts",
+    "infra/queues.ts"
+   ]
+  },
+  {
+   "id": "c-7030",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Scaffold CDK",
+   "date": "2026-02-10",
+   "parentId": "pr-703",
+   "files": [
+    "infra/stack.ts"
+   ]
+  },
+  {
+   "id": "c-7031",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add unit tests for CDK",
+   "date": "2026-02-11",
+   "parentId": "pr-703",
+   "files": [
+    "infra/queues.ts"
+   ]
+  },
+  {
+   "id": "c-7032",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Handle empty input in CDK",
+   "date": "2026-02-12",
+   "parentId": "pr-703",
+   "files": [
+    "infra/stack.ts"
+   ]
+  },
+  {
+   "id": "c-7033",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Fix edge case in CDK",
+   "date": "2026-02-13",
+   "parentId": "pr-703",
+   "files": [
+    "infra/queues.ts"
+   ]
+  },
+  {
+   "id": "c-7034",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add configuration for CDK",
+   "date": "2026-02-14",
+   "parentId": "pr-703",
+   "files": [
+    "infra/stack.ts"
+   ]
+  },
+  {
+   "id": "c-7035",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Document CDK",
+   "date": "2026-02-15",
+   "parentId": "pr-703",
+   "files": [
+    "infra/queues.ts"
+   ]
+  },
+  {
+   "id": "c-7036",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Address review comments for CDK",
+   "date": "2026-02-16",
+   "parentId": "pr-703",
+   "files": [
+    "infra/stack.ts"
+   ]
+  },
+  {
+   "id": "pr-704",
+   "type": "pull_request",
+   "repository": "repo-iota",
+   "title": "Add CloudWatch alarms for ingestion failures",
+   "description": "Raises alarms on dead-letter growth and logs failures in a structured format.",
+   "date": "2026-03-20",
+   "labels": [
+    "feature"
+   ],
+   "files": [
+    "infra/alarms.ts",
+    "src/ingest/logging.py"
+   ]
+  },
+  {
+   "id": "c-7040",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Scaffold alarm",
+   "date": "2026-03-10",
+   "parentId": "pr-704",
+   "files": [
+    "infra/alarms.ts"
+   ]
+  },
+  {
+   "id": "c-7041",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add unit tests for alarm",
+   "date": "2026-03-11",
+   "parentId": "pr-704",
+   "files": [
+    "src/ingest/logging.py"
+   ]
+  },
+  {
+   "id": "c-7042",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Handle empty input in alarm",
+   "date": "2026-03-12",
+   "parentId": "pr-704",
+   "files": [
+    "infra/alarms.ts"
+   ]
+  },
+  {
+   "id": "c-7043",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Fix edge case in alarm",
+   "date": "2026-03-13",
+   "parentId": "pr-704",
+   "files": [
+    "src/ingest/logging.py"
+   ]
+  },
+  {
+   "id": "c-7044",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add configuration for alarm",
+   "date": "2026-03-14",
+   "parentId": "pr-704",
+   "files": [
+    "infra/alarms.ts"
+   ]
+  },
+  {
+   "id": "c-7045",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Document alarm",
+   "date": "2026-03-15",
+   "parentId": "pr-704",
+   "files": [
+    "src/ingest/logging.py"
+   ]
+  },
+  {
+   "id": "c-7046",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Address review comments for alarm",
+   "date": "2026-03-16",
+   "parentId": "pr-704",
+   "files": [
+    "infra/alarms.ts"
+   ]
+  },
+  {
+   "id": "pr-705",
+   "type": "pull_request",
+   "repository": "repo-iota",
+   "title": "Add pytest suite for the ingestion handlers",
+   "description": "Covers retries, duplicates and malformed events with pytest.",
+   "date": "2026-03-20",
+   "labels": [
+    "feature"
+   ],
+   "files": [
+    "tests/ingest/test_handler.py",
+    "tests/ingest/conftest.py"
+   ]
+  },
+  {
+   "id": "c-7050",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Scaffold tests",
+   "date": "2026-03-10",
+   "parentId": "pr-705",
+   "files": [
+    "tests/ingest/test_handler.py"
+   ]
+  },
+  {
+   "id": "c-7051",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add unit tests for tests",
+   "date": "2026-03-11",
+   "parentId": "pr-705",
+   "files": [
+    "tests/ingest/conftest.py"
+   ]
+  },
+  {
+   "id": "c-7052",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Handle empty input in tests",
+   "date": "2026-03-12",
+   "parentId": "pr-705",
+   "files": [
+    "tests/ingest/test_handler.py"
+   ]
+  },
+  {
+   "id": "c-7053",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Fix edge case in tests",
+   "date": "2026-03-13",
+   "parentId": "pr-705",
+   "files": [
+    "tests/ingest/conftest.py"
+   ]
+  },
+  {
+   "id": "c-7054",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add configuration for tests",
+   "date": "2026-03-14",
+   "parentId": "pr-705",
+   "files": [
+    "tests/ingest/test_handler.py"
+   ]
+  },
+  {
+   "id": "c-7055",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Document tests",
+   "date": "2026-03-15",
+   "parentId": "pr-705",
+   "files": [
+    "tests/ingest/conftest.py"
+   ]
+  },
+  {
+   "id": "c-7056",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Address review comments for tests",
+   "date": "2026-03-16",
+   "parentId": "pr-705",
+   "files": [
+    "tests/ingest/test_handler.py"
+   ]
+  },
+  {
+   "id": "pr-706",
+   "type": "pull_request",
+   "repository": "repo-iota",
+   "title": "Add GitHub Actions workflow for build and test",
+   "description": "Runs linting and tests on every pull request through GitHub Actions.",
+   "date": "2026-04-20",
+   "labels": [
+    "feature"
+   ],
+   "files": [
+    ".github/workflows/ci.yml"
+   ]
+  },
+  {
+   "id": "c-7060",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Scaffold ci",
+   "date": "2026-04-10",
+   "parentId": "pr-706",
+   "files": [
+    ".github/workflows/ci.yml"
+   ]
+  },
+  {
+   "id": "c-7061",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add unit tests for ci",
+   "date": "2026-04-11",
+   "parentId": "pr-706",
+   "files": [
+    ".github/workflows/ci.yml"
+   ]
+  },
+  {
+   "id": "c-7062",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Handle empty input in ci",
+   "date": "2026-04-12",
+   "parentId": "pr-706",
+   "files": [
+    ".github/workflows/ci.yml"
+   ]
+  },
+  {
+   "id": "c-7063",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Fix edge case in ci",
+   "date": "2026-04-13",
+   "parentId": "pr-706",
+   "files": [
+    ".github/workflows/ci.yml"
+   ]
+  },
+  {
+   "id": "c-7064",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add configuration for ci",
+   "date": "2026-04-14",
+   "parentId": "pr-706",
+   "files": [
+    ".github/workflows/ci.yml"
+   ]
+  },
+  {
+   "id": "c-7065",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Document ci",
+   "date": "2026-04-15",
+   "parentId": "pr-706",
+   "files": [
+    ".github/workflows/ci.yml"
+   ]
+  },
+  {
+   "id": "c-7066",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Address review comments for ci",
+   "date": "2026-04-16",
+   "parentId": "pr-706",
+   "files": [
+    ".github/workflows/ci.yml"
+   ]
+  },
+  {
+   "id": "pr-707",
+   "type": "pull_request",
+   "repository": "repo-iota",
+   "title": "Add Redis cache for account lookups",
+   "description": "Caches hot account lookups in Redis to cut database reads.",
+   "date": "2026-04-20",
+   "labels": [
+    "feature"
+   ],
+   "files": [
+    "services/accounts/cache.py"
+   ]
+  },
+  {
+   "id": "c-7070",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Scaffold cache",
+   "date": "2026-04-10",
+   "parentId": "pr-707",
+   "files": [
+    "services/accounts/cache.py"
+   ]
+  },
+  {
+   "id": "c-7071",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add unit tests for cache",
+   "date": "2026-04-11",
+   "parentId": "pr-707",
+   "files": [
+    "services/accounts/cache.py"
+   ]
+  },
+  {
+   "id": "c-7072",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Handle empty input in cache",
+   "date": "2026-04-12",
+   "parentId": "pr-707",
+   "files": [
+    "services/accounts/cache.py"
+   ]
+  },
+  {
+   "id": "c-7073",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Fix edge case in cache",
+   "date": "2026-04-13",
+   "parentId": "pr-707",
+   "files": [
+    "services/accounts/cache.py"
+   ]
+  },
+  {
+   "id": "c-7074",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add configuration for cache",
+   "date": "2026-04-14",
+   "parentId": "pr-707",
+   "files": [
+    "services/accounts/cache.py"
+   ]
+  },
+  {
+   "id": "c-7075",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Document cache",
+   "date": "2026-04-15",
+   "parentId": "pr-707",
+   "files": [
+    "services/accounts/cache.py"
+   ]
+  },
+  {
+   "id": "c-7076",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Address review comments for cache",
+   "date": "2026-04-16",
+   "parentId": "pr-707",
+   "files": [
+    "services/accounts/cache.py"
+   ]
+  },
+  {
+   "id": "pr-708",
+   "type": "pull_request",
+   "repository": "repo-iota",
+   "title": "Add OpenTelemetry tracing across services",
+   "description": "Propagates trace context across the API and ingestion services with OpenTelemetry.",
+   "date": "2026-05-20",
+   "labels": [
+    "feature"
+   ],
+   "files": [
+    "src/telemetry/tracing.py",
+    "services/accounts/tracing.py"
+   ]
+  },
+  {
+   "id": "c-7080",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Scaffold tracing",
+   "date": "2026-05-10",
+   "parentId": "pr-708",
+   "files": [
+    "src/telemetry/tracing.py"
+   ]
+  },
+  {
+   "id": "c-7081",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add unit tests for tracing",
+   "date": "2026-05-11",
+   "parentId": "pr-708",
+   "files": [
+    "services/accounts/tracing.py"
+   ]
+  },
+  {
+   "id": "c-7082",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Handle empty input in tracing",
+   "date": "2026-05-12",
+   "parentId": "pr-708",
+   "files": [
+    "src/telemetry/tracing.py"
+   ]
+  },
+  {
+   "id": "c-7083",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Fix edge case in tracing",
+   "date": "2026-05-13",
+   "parentId": "pr-708",
+   "files": [
+    "services/accounts/tracing.py"
+   ]
+  },
+  {
+   "id": "c-7084",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Add configuration for tracing",
+   "date": "2026-05-14",
+   "parentId": "pr-708",
+   "files": [
+    "src/telemetry/tracing.py"
+   ]
+  },
+  {
+   "id": "c-7085",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Document tracing",
+   "date": "2026-05-15",
+   "parentId": "pr-708",
+   "files": [
+    "services/accounts/tracing.py"
+   ]
+  },
+  {
+   "id": "c-7086",
+   "type": "commit",
+   "repository": "repo-iota",
+   "title": "Address review comments for tracing",
+   "date": "2026-05-16",
+   "parentId": "pr-708",
+   "files": [
+    "src/telemetry/tracing.py"
+   ]
+  }
+ ]
+}
