@@ -178,12 +178,17 @@ covers `global.*`). Converse does not need `bedrock:ListFoundationModels`. A com
 return `... is not available for this account`; that is an account-level restriction, so check with
 `uv run python scripts/probe_models.py <model-id>` before planning a run.
 
-## Working on this repo with Copilot
+Only the first statement is needed to call models: the Converse API is authorized by `bedrock:InvokeModel` and the
+streaming action is not used. The others cover model discovery and the first use of third-party models, and
+`aws-marketplace:Subscribe` lets the identity subscribe to Marketplace products, so remove what you do not need. To
+create the policy in your own account, fill in the placeholder and attach the policy to an IAM user or role (never the
+root user):
 
-[.github/copilot-instructions.md](.github/copilot-instructions.md) holds the context, ground rules, verified environment
-facts and the prioritized list of pending work. Path-specific rules are in `.github/instructions/`, and three skills in
-`.github/skills/` cover the recurring procedures: `probe-bedrock-access`, `run-live-evaluation` and
-`change-validator-rule`. The two source plans are in `docs/plans/`.
+```powershell
+$account = aws sts get-caller-identity --query Account --output text
+(Get-Content docs\iam-policy.example.json -Raw).Replace('<ACCOUNT_ID>', $account) | Set-Content $env:TEMP\resume-evidence-policy.json
+aws iam create-policy --policy-name ResumeEvidenceBedrock --policy-document file://$env:TEMP\resume-evidence-policy.json
+```
 
 ## Status
 
