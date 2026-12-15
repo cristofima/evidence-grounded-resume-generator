@@ -15,7 +15,7 @@ from ..evidence.triage import Triage
 from ..generation.strategies import STRATEGIES, RunResult, review_draft
 from ..models.base import ModelProvider
 from ..models.metering import Meter
-
+from .runinfo import merge_run_info
 CONTEXT_KEYS = ("company", "role", "start", "end", "vacancy", "max_bullets", "max_clusters")
 EVIDENCE_CODES = {"unknown-evidence-id", "ineligible-evidence", "out-of-range-evidence"}
 
@@ -79,6 +79,7 @@ def evaluate(samples: Path, strategies: list[str], provider_factory: Callable[[]
                 data = result.to_dict()
                 if not keep_outputs:
                     data.pop("output")
+                    data.pop("firstDraft")
                 cost = (result.meter.input_tokens * price[0] + result.meter.output_tokens * price[1]) / 1000
                 records.append({"scenario": name, "run": run, "schemaValid": result.schema_valid,
                                 "expectationFailures": check_expectations(result, scenario),
@@ -93,6 +94,8 @@ def review_finished(result: dict[str, Any], samples: Path, provider: ModelProvid
     Needs a result file made with --keep-outputs. The reviewer is the same model that wrote the drafts,
     so this measures self-review, not an independent judge. Each context is rebuilt from the triage saved with
     the record, so no triage call is repeated; records without one (older result files) are counted as skipped.
+    When a run was repaired, its first draft is reviewed too (`draft` is "first"), so a rejection of the first
+    draft can be adjudicated against what was actually written.
     """
     reviewed: list[dict[str, Any]] = []
     skipped = 0
@@ -106,18 +109,41 @@ def review_finished(result: dict[str, Any], samples: Path, provider: ModelProvid
         activity = samples / f"{record['scenario']}.activity.json"
         ctx = build_scenario_context(activity, load_scenario(samples / f"{record['scenario']}.scenario.json"), today)
         ctx = ctx.with_triage(Triage.from_dict(record["triage"]))
-        generation = {"professionalSummary": output["professionalSummary"], "skills": output["skills"],
-                      "bullets": output["experience"]["bullets"], "warnings": []}
-        meter = Meter()
-        verdict = review_draft(meter, provider, ctx, generation)
-        reviewed.append({"scenario": record["scenario"], "run": record["run"], "strategy": record["strategy"],
-                         "verdict": verdict["verdict"], "issues": verdict["issues"],
-                         "gateClean": not record["violations"], "output": output})
+        targets = [("final", output, not record["violations"])]
+        first = record.get("firstDraft")
+        if first and first != output:
+            targets.append(("first", first, not record["firstPassCodes"]))
+        for draft, content, gate_clean in targets:
+            generation = {"professionalSummary": content["professionalSummary"], "skills": content["skills"],
+                          "bullets": content["experience"]["bullets"], "warnings": []}
+            verdict = review_draft(Meter(), provider, ctx, generation)
+            reviewed.append({"scenario": record["scenario"], "run": record["run"], "strategy": record["strategy"],
+                             "draft": draft, "verdict": verdict["verdict"], "issues": verdict["issues"],
+                             "gateClean": gate_clean, "output": content})
     summary: dict[str, Any] = {}
     for strategy in result["strategies"]:
-        rows = [r for r in reviewed if r["strategy"] == strategy]
-        summary[strategy] = {"reviewed": len(rows), "failed": sum(r["verdict"] == "fail" for r in rows)}
+        rows = [r for r in reviewed if r["strategy"] == strategy and r["draft"] == "final"]
+        first_rows = [r for r in reviewed if r["strategy"] == strategy and r["draft"] == "first"]
+        summary[strategy] = {"reviewed": len(rows), "failed": sum(r["verdict"] == "fail" for r in rows),
+                             "firstDraftsReviewed": len(first_rows),
+                             "firstDraftsFailed": sum(r["verdict"] == "fail" for r in first_rows)}
     return {"reviews": reviewed, "summary": summary, "skipped": skipped}
+
+
+def merge_results(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Merge result files of different strategies made with the same settings (see `merge_run_info`)."""
+    strategies = [s for result in results for s in result["strategies"]]
+    if len(set(strategies)) != len(strategies):
+        raise ValueError("the same strategy appears in more than one result file")
+    if len({result["runs"] for result in results}) != 1:
+        raise ValueError("result files have a different number of runs per scenario")
+    records = [record for result in results for record in result["records"]]
+    merged: dict[str, Any] = {"strategies": strategies, "runs": results[0]["runs"], "records": records,
+                              "summary": summarize(records, strategies)}
+    blocks = [result["run"] for result in results if result.get("run")]
+    if len(blocks) == len(results):
+        merged["run"] = merge_run_info(blocks)
+    return merged
 
 
 def summarize(records: list[dict[str, Any]], strategies: list[str]) -> dict[str, Any]:
@@ -167,8 +193,16 @@ def acceptance(summary: dict[str, Any]) -> dict[str, bool]:
 
 def to_markdown(result: dict[str, Any], provider_id: str) -> str:
     summary = result["summary"]
-    lines = ["# Evaluation results", "", f"Provider: `{provider_id}`. Runs per scenario: {result['runs']}.", "",
-             "| Metric | " + " | ".join(summary) + " |", "|---|" + "---|" * len(summary)]
+    lines = ["# Evaluation results", "", f"Provider: `{provider_id}`. Runs per scenario: {result['runs']}."]
+    run = result.get("run")
+    if run:
+        lines.append(f"Prompt version `{run['promptVersion']}`, commit `{run['gitCommit']}`, "
+                     f"{run['startedAt']} to {run['endedAt']}.")
+        price = run["pricing"]
+        lines.append(f"Prices used: USD {price['inputPer1kUsd']} per 1K input and {price['outputPer1kUsd']} per 1K "
+                     f"output tokens, as of {price['date']} ({price['source']})." if price
+                     else "No prices given, so the estimated cost is 0.")
+    lines += ["", "| Metric | " + " | ".join(summary) + " |", "|---|" + "---|" * len(summary)]
     rows = [("Expectations met", "expectationsMet", "{:.0%}"), ("Schema valid", "schemaValid", "{:.0%}"),
             ("Clean on first pass", "firstPassClean", "{:.0%}"), ("Mean invocations", "meanInvocations", "{:.1f}"),
             ("Mean input tokens", "meanInputTokens", "{:.0f}"), ("Mean output tokens", "meanOutputTokens", "{:.0f}"),

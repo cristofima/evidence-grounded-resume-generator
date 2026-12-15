@@ -56,8 +56,14 @@ Against Bedrock (needs `bedrock:InvokeModel`, see below):
 
 ```powershell
 uv run resume-evidence evaluate --provider bedrock --model-id <model-or-inference-profile-id> --region us-east-1 --runs 5 `
-    --price-input <usd-per-1k> --price-output <usd-per-1k>
+    --price-input <usd-per-1k> --price-output <usd-per-1k> --price-date <yyyy-mm-dd> --price-source <url>
 ```
+
+Every result and review file carries a `run` block (model, Region, structured mode, effort, prompt version, git
+commit, timestamps and the prices with their date and source; never an account ID or profile). With `--keep-outputs`
+the file also keeps each run's first draft (`firstDraft`), which `resume-evidence review` and
+`scripts\revalidate.py` replay. `resume-evidence merge --results <single.json> <workflow.json> --out <merged.json>`
+joins result files and refuses ones made with different settings.
 
 `--structured auto` (default) picks `prompt` for gpt-oss models and `schema` for everything else. `schema` uses
 Bedrock's native structured outputs (`outputConfig.textFormat`, needs boto3 >= 1.44; the first request with a new

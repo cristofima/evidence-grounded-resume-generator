@@ -26,6 +26,7 @@ class RunResult:
     first_pass_clean: bool = False
     first_pass_codes: list[str] = field(default_factory=list)
     review: dict[str, Any] | None = None  # reviewer verdict on the first draft, workflow only
+    first_draft: dict[str, Any] | None = None  # assembled output of the first generation, before any repair
     triage: Triage | None = None  # shared judgments (IDs and grades only); enough to replay the context offline
     gaps: list[str] = field(default_factory=list)
     error: str | None = None
@@ -38,6 +39,7 @@ class RunResult:
     def to_dict(self) -> dict[str, Any]:
         return {
             "strategy": self.strategy, "status": self.status, "output": self.output,
+                        "firstDraft": self.first_draft,
             "violations": [str(i) for i in self.report.violations] if self.report else [],
             "warnings": [str(i) for i in self.report.warnings] if self.report else [],
             "vacancyGaps": self.gaps, "firstPassClean": self.first_pass_clean,
@@ -147,7 +149,8 @@ def run_single(ctx: RunContext, provider: ModelProvider) -> RunResult:
             return _insufficient(result, ctx, started)
         payload = ctx.payload()
         generation = _call(result.meter, provider, ctx, "single", payload)
-        report = validate_output(assemble(generation, ctx), ctx)
+        result.first_draft = assemble(generation, ctx)
+        report = validate_output(result.first_draft, ctx)
         result.first_pass_clean = report.ok
         result.first_pass_codes = sorted(report.codes)
         if not report.ok:
@@ -192,7 +195,8 @@ def run_workflow(ctx: RunContext, provider: ModelProvider) -> RunResult:
         draft = _call(meter, provider, ctx, "writer", writer_payload)
 
         review = review_draft(meter, provider, ctx, draft)
-        report = validate_output(assemble(draft, ctx), ctx)
+        result.first_draft = assemble(draft, ctx)
+        report = validate_output(result.first_draft, ctx)
         result.review = {"verdict": review["verdict"], "issues": review["issues"],
                          "gateClean": report.ok}
         result.first_pass_clean = report.ok and review["verdict"] == "pass"

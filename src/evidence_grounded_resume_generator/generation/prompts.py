@@ -7,7 +7,7 @@ from functools import lru_cache
 from importlib import resources
 from typing import Any
 
-PROMPT_VERSION = "2026-12-v6"
+PROMPT_VERSION = "2026-12-v7"
 
 
 @lru_cache(maxsize=None)

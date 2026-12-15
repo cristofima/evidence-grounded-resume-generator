@@ -68,6 +68,68 @@ def test_outputs_are_dropped_unless_requested():
     assert evaluate(SAMPLES, ["single"], lambda: SimulatedProvider(), 1, TODAY, keep_outputs=True)["records"][0]["output"]
 
 
+def test_first_draft_is_kept_with_outputs_and_replayed_by_the_review():
+    from evidence_grounded_resume_generator.evaluation.matrix import build_scenario_context, load_scenario
+    from evidence_grounded_resume_generator.evidence.triage import Triage
+    from evidence_grounded_resume_generator.validation.gate import validate_output
+    plain = evaluate(SAMPLES, ["single"], lambda: SimulatedProvider("hallucinating_once"), 1, TODAY)
+    assert "firstDraft" not in plain["records"][0]
+    result = evaluate(SAMPLES, ["single", "workflow"], lambda: SimulatedProvider("hallucinating_once"), 1, TODAY,
+                      keep_outputs=True)
+    repaired = [r for r in result["records"] if r["status"] == "ok" and r["firstPassCodes"]]
+    assert {r["strategy"] for r in repaired} == {"single", "workflow"}
+    assert all(r["firstDraft"] and r["firstDraft"] != r["output"] for r in repaired)
+    record = repaired[0]
+    ctx = build_scenario_context(SAMPLES / f"{record['scenario']}.activity.json",
+                                 load_scenario(SAMPLES / f"{record['scenario']}.scenario.json"), TODAY)
+    report = validate_output(record["firstDraft"], ctx.with_triage(Triage.from_dict(record["triage"])))
+    assert sorted(report.codes) == record["firstPassCodes"]
+    review = review_finished(result, SAMPLES, SimulatedProvider(), TODAY)
+    assert {s: d["firstDraftsReviewed"] for s, d in review["summary"].items()} == {
+        s: sum(r["strategy"] == s for r in repaired) for s in ("single", "workflow")}
+
+
+def test_cli_records_the_run_block_without_credentials_and_merges(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("AWS_PROFILE", "secret-profile-name")
+    for strategy in ("single", "workflow"):
+        assert main(["evaluate", "--samples", str(SAMPLES), "--strategies", strategy, "--price-input", "0.5",
+                     "--price-output", "1.5", "--price-date", "2026-12-14", "--price-source", "pricing page",
+                     "--out", str(tmp_path / strategy)]) == 0
+    files = {s: next((tmp_path / s).glob("*.json")) for s in ("single", "workflow")}
+    run = json.loads(files["single"].read_text())["run"]
+    assert run["promptVersion"] and run["modelId"] == "simulated:faithful" and run["startedAt"] <= run["endedAt"]
+    assert run["pricing"] == {"inputPer1kUsd": 0.5, "outputPer1kUsd": 1.5, "date": "2026-12-14",
+                              "source": "pricing page"}
+    assert "2026-12-14" in next((tmp_path / "single").glob("*.md")).read_text()
+    assert "secret-profile-name" not in files["single"].read_text()
+    merged = tmp_path / "merged.json"
+    assert main(["merge", "--results", str(files["single"]), str(files["workflow"]), "--out", str(merged)]) == 0
+    assert json.loads(merged.read_text())["run"]["pricing"] == run["pricing"]
+    capsys.readouterr()
+    assert main(["evaluate", "--samples", str(SAMPLES), "--strategies", "single", "--price-input", "0.5",
+                 "--out", str(tmp_path / "bad")]) == 1
+    assert "--price-date" in capsys.readouterr().err
+
+
+def test_git_dirty_reflects_the_status_of_the_code(monkeypatch):
+    from evidence_grounded_resume_generator.evaluation import runinfo
+    monkeypatch.setattr(runinfo, "_git", lambda *args: " M src/x.py\n")
+    assert runinfo.git_dirty() is True
+    monkeypatch.setattr(runinfo, "_git", lambda *args: "")
+    assert runinfo.git_dirty() is False
+    monkeypatch.setattr(runinfo, "_git", lambda *args: None)
+    assert runinfo.git_dirty() is None
+
+
+def test_merge_refuses_results_made_with_different_settings():
+    import pytest
+    from evidence_grounded_resume_generator.evaluation.runinfo import build_run_info, merge_run_info
+    a = build_run_info("m1", "us-east-1", "auto", None, {}, (0, 0), None, None, "2026-01-01", "2026-01-02")
+    b = {**a, "modelId": "m2"}
+    with pytest.raises(ValueError, match="modelId"):
+        merge_run_info([a, b])
+
+
 def test_cli_rejects_bad_upload(tmp_path, capsys):
     bad = tmp_path / "bad.json"
     bad.write_text("{nope")
