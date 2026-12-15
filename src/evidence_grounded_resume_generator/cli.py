@@ -8,9 +8,10 @@ import sys
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-
-from .evaluation.matrix import (acceptance, build_scenario_context, evaluate, load_scenario, review_finished,
-                                to_markdown)
+from typing import Any
+from .evaluation.matrix import (acceptance, build_scenario_context, evaluate, load_scenario, merge_results,
+                                review_finished, to_markdown)
+from .evaluation.runinfo import build_run_info, now
 from .evidence.activity import InputError, load_activity_paths
 from .generation.strategies import STRATEGIES
 from .markdown import to_markdown as cv_markdown
@@ -19,17 +20,30 @@ from .models.bedrock import BedrockProvider
 from .models.simulated import SimulatedProvider
 
 
+def _extra_fields(args: argparse.Namespace) -> dict[str, Any]:
+    extra = json.loads(args.extra_fields) if args.extra_fields else {}
+    if args.reasoning_effort:
+        extra["reasoning_effort"] = args.reasoning_effort
+    return extra
+
+
 def _provider_factory(args: argparse.Namespace):
     if args.provider == "bedrock":
         if not args.model_id:
             raise SystemExit("--model-id is required with --provider bedrock")
-        extra = json.loads(args.extra_fields) if args.extra_fields else {}
-        if args.reasoning_effort:
-            extra["reasoning_effort"] = args.reasoning_effort
+        extra = _extra_fields(args)
         provider = BedrockProvider(args.model_id, args.region, structured=args.structured, effort=args.effort,
                                    extra_fields=extra or None)
         return lambda: provider
     return lambda: SimulatedProvider(args.behavior)
+
+
+def _run_info(args: argparse.Namespace, started: str, price: tuple[float, float] = (0.0, 0.0)) -> dict[str, Any]:
+    bedrock = args.provider == "bedrock"
+    return build_run_info(
+        args.model_id if bedrock else f"simulated:{args.behavior}", args.region if bedrock else None,
+        args.structured if bedrock else None, args.effort, _extra_fields(args), price,
+        getattr(args, "price_date", None), getattr(args, "price_source", None), started, now())
 
 
 def _add_provider_args(parser: argparse.ArgumentParser) -> None:
@@ -73,8 +87,14 @@ def cmd_generate(args: argparse.Namespace) -> int:
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
+    price = (args.price_input, args.price_output)
+    if any(price) and not (args.price_date and args.price_source):
+        print("error: --price-date and --price-source are required when a price is given", file=sys.stderr)
+        return 1
+    started = now()
     result = evaluate(Path(args.samples), args.strategies.split(","), _provider_factory(args), args.runs,
-                      price=(args.price_input, args.price_output), keep_outputs=args.keep_outputs)
+                      price=price, keep_outputs=args.keep_outputs)
+    result["run"] = _run_info(args, started, price)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -88,18 +108,39 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
 def cmd_review(args: argparse.Namespace) -> int:
     result = json.loads(Path(args.results).read_text(encoding="utf-8"))
+    started = now()
     review = review_finished(result, Path(args.samples), _provider_factory(args)())
+    review["run"] = _run_info(args, started)
+    review["evaluated"] = result.get("run")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(review, indent=2), encoding="utf-8")
     for strategy, data in review["summary"].items():
         print(f"{strategy}: reviewer failed {data['failed']} of {data['reviewed']} finished outputs")
+        if data["firstDraftsReviewed"]:
+            print(f"  first drafts: failed {data['firstDraftsFailed']} of {data['firstDraftsReviewed']}")
     if review["skipped"]:
         print(f"warning: {review['skipped']} output(s) skipped because the result file has no saved triage; "
               "rerun the evaluation to review them", file=sys.stderr)
     if not any(data["reviewed"] for data in review["summary"].values()):
         print("error: nothing was reviewed; use a result file made with evaluate --keep-outputs", file=sys.stderr)
         return 1
+    return 0
+
+
+def cmd_merge(args: argparse.Namespace) -> int:
+    results = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.results]
+    try:
+        merged = merge_results(results)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+    print(f"merged {len(merged['records'])} records into {out}")
+    if "run" not in merged:
+        print("warning: some inputs have no run block (older result files)", file=sys.stderr)
     return 0
 
 
@@ -128,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--out", default="results")
     run.add_argument("--price-input", type=float, default=0.0, help="USD per 1K input tokens")
     run.add_argument("--price-output", type=float, default=0.0, help="USD per 1K output tokens")
+    run.add_argument("--price-date", help="date the prices were read (required with a price)")
+    run.add_argument("--price-source", help="where the prices were read, e.g. the AWS pricing page URL")
     run.add_argument("--keep-outputs", action="store_true", help="store each generated CV in the result file")
     _add_provider_args(run)
     run.set_defaults(handler=cmd_evaluate)
@@ -138,6 +181,11 @@ def main(argv: list[str] | None = None) -> int:
     review.add_argument("--out", default="results/review.json")
     _add_provider_args(review)
     review.set_defaults(handler=cmd_review)
+
+    merge = commands.add_parser("merge", help="merge result files of different strategies made with the same settings")
+    merge.add_argument("--results", required=True, nargs="+")
+    merge.add_argument("--out", required=True)
+    merge.set_defaults(handler=cmd_merge)
 
     args = parser.parse_args(argv)
     try:

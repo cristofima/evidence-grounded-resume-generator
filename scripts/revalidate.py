@@ -30,9 +30,10 @@ def main() -> int:
 
     data = json.loads(args.results.read_text(encoding="utf-8"))
     violations: Counter[tuple[str, str]] = Counter()
+    first_violations: Counter[tuple[str, str]] = Counter()
     warnings: Counter[tuple[str, str]] = Counter()
     flagged: list[str] = []
-    checked = skipped = 0
+    checked = skipped = first_checked = 0
     for record in data["records"]:
         if record["status"] != "ok" or not record.get("output"):
             continue
@@ -43,15 +44,22 @@ def main() -> int:
         scenario = record["scenario"]
         ctx = build_scenario_context(args.samples / f"{scenario}.activity.json",
                                      load_scenario(args.samples / f"{scenario}.scenario.json"))
-        report = validate_output(record["output"], ctx.with_triage(Triage.from_dict(record["triage"])))
+        ctx = ctx.with_triage(Triage.from_dict(record["triage"]))
+        report = validate_output(record["output"], ctx)
         for issue in report.violations:
             violations[(record["strategy"], issue.code)] += 1
             flagged.append(f"{record['strategy']} {scenario} run {record['run']}: {issue}")
         for issue in report.warnings:
             warnings[(record["strategy"], issue.code)] += 1
+        if record.get("firstDraft"):
+            first_checked += 1
+            for issue in validate_output(record["firstDraft"], ctx).violations:
+                first_violations[(record["strategy"], issue.code)] += 1
     print(f"replayed {checked} outputs" + (f"; skipped {skipped} without a saved triage (older result file)" if skipped else ""))
     print("violations:", dict(violations) or "none")
     print("warnings:", dict(warnings) or "none")
+    if first_checked:
+        print(f"first drafts replayed: {first_checked}; first-pass violations:", dict(first_violations) or "none")
     print(*flagged, sep="\n")
     return 1 if violations else 0
 
