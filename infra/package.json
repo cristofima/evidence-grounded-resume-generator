@@ -1,0 +1,14 @@
+{
+  "name": "resume-evidence-infrastructure",
+  "private": true,
+  "scripts": {
+    "build": "uv run --project .. python ../scripts/package_lambda.py",
+    "synth": "npm run build && cdk synth",
+    "diff": "npm run build && cdk diff",
+    "deploy": "npm run build && cdk deploy",
+    "destroy": "npm run build && cdk destroy"
+  },
+  "devDependencies": {
+    "aws-cdk": "2.1150.0"
+  }
+}
