@@ -16,7 +16,8 @@ from ..generation.strategies import STRATEGIES, RunResult, review_draft
 from ..models.base import ModelProvider
 from ..models.metering import Meter
 from .runinfo import merge_run_info
-CONTEXT_KEYS = ("company", "role", "start", "end", "vacancy", "max_bullets", "max_clusters")
+CONTEXT_KEYS = ("company", "role", "start", "end", "vacancy", "focus", "max_bullets", "max_clusters",
+                "max_triage_batches")
 EVIDENCE_CODES = {"unknown-evidence-id", "ineligible-evidence", "out-of-range-evidence"}
 
 

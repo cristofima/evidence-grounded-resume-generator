@@ -47,11 +47,12 @@ class Evidence:
                       for part in (issue["title"], issue.get("body", ""), *issue.get("labels", []))]
         return " ".join([self.title, self.description, *self.labels, *self.files, *issue_text]).lower()
 
-    def summary(self) -> dict[str, Any]:
+    def summary(self, description_chars: int = 600) -> dict[str, Any]:
         """Prompt-safe view: no repository, URL, issue number or date-independent identifiers beyond the ID."""
         view: dict[str, Any] = {"id": self.id, "type": self.type, "title": self.title,
-                                "description": self.description[:600], "labels": list(self.labels),
-                                "files": list(self.files[:8])}
+                                "description": self.description[:description_chars], "labels": list(self.labels)}
+        if self.files:  # older exports still carry file lists; new ones do not, so the key is omitted to save tokens
+            view["files"] = list(self.files[:8])
         if self.issues:
             view["issues"] = [{"title": issue["title"], "state": issue.get("state", ""),
                                "labels": issue.get("labels", []), "body": issue.get("body", "")}

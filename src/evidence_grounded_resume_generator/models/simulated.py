@@ -53,7 +53,7 @@ def _issue_text(record: dict[str, Any]) -> str:
 
 
 def _text(record: dict[str, Any]) -> str:
-    return " ".join([record["title"], record["description"], *record["labels"], *record["files"], _issue_text(record)])
+    return " ".join([record["title"], record["description"], *record["labels"], *record.get("files", []), _issue_text(record)])
 
 
 def _is_maintenance(record: dict[str, Any]) -> bool:
@@ -62,14 +62,14 @@ def _is_maintenance(record: dict[str, Any]) -> bool:
 
 def _base_quality(record: dict[str, Any]) -> str:
     if record["type"] == "pull_request":
-        return "high" if len(record["description"]) >= 40 and record["files"] else "medium"
+        return "high" if len(record["description"]) >= 40 else "medium"
     if _is_maintenance(record):
         return "low"
-    return "medium" if len(record["description"]) >= 20 or len(record["files"]) >= 2 else "low"
+    return "medium" if len(record["description"]) >= 20 or len(record.get("files", [])) >= 2 else "low"
 
 
 def _component(record: dict[str, Any]) -> str:
-    dirs = Counter("/".join(path.split("/")[:2]) for path in record["files"] if path.count("/") >= 1)
+    dirs = Counter("/".join(path.split("/")[:2]) for path in record.get("files", []) if path.count("/") >= 1)
     return dirs.most_common(1)[0][0] if dirs else ""
 
 
@@ -236,7 +236,7 @@ class SimulatedProvider:
             shared = wanted & _stems(text)
             rankings.append({"clusterId": cluster["id"], "score": round(len(shared) / max(len(wanted), 1), 3),
                              "matchedRequirements": sorted(shared)[:5]})
-        everything = " ".join(f"{e['title']} {e['description']} {' '.join(e['files'])}"
+        everything = " ".join(f"{e['title']} {e['description']} {' '.join(e.get('files', []))}"
                               for c in payload["clusters"] for e in c["evidence"])
         gaps = [s.name for s in SKILLS if s.pattern.search(payload["vacancy"] or "") and not s.pattern.search(everything)]
         return {"rankings": rankings, "unsupportedRequirements": gaps}

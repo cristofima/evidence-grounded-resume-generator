@@ -15,6 +15,20 @@ from .triage import QUALITY_RANK, Triage
 MAX_TRIAGE_RECORDS = 80  # records in one triage call; a reply lists every ID, so it grows with this
 MAX_TRIAGE_BATCHES = 8  # beyond this the period is too big to triage whole, and the user is told to narrow it
 MAX_MEMBERS_IN_PAYLOAD = 12  # records of one group shown to the writing steps; all of them stay citable
+PR_PAYLOAD_CHARS = 1500  # a pull request description is the curated account of the work, so the writing steps see more of it
+COMMIT_PAYLOAD_CHARS = 400
+DEFAULT_MAX_CLUSTERS = 24
+MIN_BULLET_CEILING, MAX_BULLET_CEILING = 4, 12
+
+
+def default_max_bullets(first: date, last: date) -> int:
+    """A ceiling, not a target: about one bullet per month of the period, never fewer than 4 or more than 12.
+
+    The agents write one bullet per distinct accomplishment and the reader chooses; the ceiling only stops a short
+    experience from returning an inventory.
+    """
+    months = (last.year - first.year) * 12 + last.month - first.month + 1
+    return max(MIN_BULLET_CEILING, min(MAX_BULLET_CEILING, months))
 
 
 @dataclass
@@ -45,8 +59,9 @@ class RunContext:
     nonce: str
     notes: list[str] = field(default_factory=list)
     candidates: tuple[Evidence, ...] = ()
-    max_clusters: int = 12
+    max_clusters: int = DEFAULT_MAX_CLUSTERS
     triage: Triage | None = None
+    focus: str | None = None
 
     @property
     def allowed_ids(self) -> frozenset[str]:
@@ -90,8 +105,9 @@ class RunContext:
                          "a second look and kept.")
         if weak:
             notes.append(f"{len(weak)} low-confidence group(s) cannot support a bullet on their own.")
+        # Within a grade the bigger initiatives come first, not the newest, so a long history keeps its early work.
         eligible.sort(key=lambda c: (c.rank if self.vacancy else 0, -QUALITY_RANK[c.quality],
-                                     -c.first_date.toordinal()))
+                                     -sum(m.duplicate_of is None for m in c.members), c.first_date.toordinal()))
         if len(eligible) > self.max_clusters:
             notes.append(f"{len(eligible) - self.max_clusters} lower-ranked group(s) were left out to bound the prompt.")
             eligible = eligible[:self.max_clusters]
@@ -107,12 +123,14 @@ class RunContext:
         return {
             "experience": self.experience,
             "vacancy": self.vacancy,
+            "focus": self.focus,
             "max_bullets": self.max_bullets,
             "user_figures": list(self.user_figures),
             "allowed_evidence_ids": sorted(self.allowed_ids),
             "clusters": [
                 {"id": c.id, "quality": c.quality,
-                 "evidence": [m.summary() for m in c.members if m.duplicate_of is None][:MAX_MEMBERS_IN_PAYLOAD]}
+                 "evidence": [m.summary(PR_PAYLOAD_CHARS if m.type == "pull_request" else COMMIT_PAYLOAD_CHARS)
+                              for m in c.members if m.duplicate_of is None][:MAX_MEMBERS_IN_PAYLOAD]}
                 for c in self.clusters
             ],
         }
@@ -209,8 +227,10 @@ def build_context(
     vacancy: str | None = None,
     user_figures: tuple[str, ...] = (),
     today: date | None = None,
-    max_clusters: int = 12,
-    max_bullets: int = 6,
+    max_clusters: int = DEFAULT_MAX_CLUSTERS,
+    max_bullets: int | None = None,
+    max_triage_batches: int = MAX_TRIAGE_BATCHES,
+    focus: str | None = None,
     nonce: str | None = None,
 ) -> RunContext:
     """Turn a validated upload and user-confirmed facts into the context before any model call.
@@ -219,14 +239,18 @@ def build_context(
     """
     problems = [f"{name} is required" for name, value in (("company", company), ("role", role)) if not value.strip()]
     first, last = parse_period(start, end, today or date.today())
+    if max_bullets is not None and not 1 <= max_bullets <= MAX_BULLET_CEILING:
+        problems.append(f"max_bullets must be between 1 and {MAX_BULLET_CEILING}")
+    ceiling = default_max_bullets(first, last) if max_bullets is None else max_bullets
     if problems:
         raise InputError(problems)
 
     in_range = sorted((r for r in records if first <= r.date <= last), key=lambda r: (r.date, r.id))
     batches = len(triage_batches(in_range))
-    if batches > MAX_TRIAGE_BATCHES:
+    if batches > max_triage_batches:
         raise InputError([f"{len(in_range)} records fall inside the period and need {batches} triage calls, more than "
-                          f"the {MAX_TRIAGE_BATCHES} one run allows; narrow the period or export fewer repositories"])
+                          f"the {max_triage_batches} one run allows; narrow the period, export fewer repositories, or "
+                          "raise max_triage_batches in the scenario knowing each call costs tokens"])
     out_of_range = frozenset(r.id for r in records) - {r.id for r in in_range}
     notes: list[str] = []
     if not in_range:
@@ -239,6 +263,7 @@ def build_context(
         known_ids=frozenset(r.id for r in records), out_of_range_ids=out_of_range,
         suspicious_ids=frozenset(), repo_aliases=aliases,
         vacancy=vacancy.strip() if vacancy and vacancy.strip() else None,
-        user_figures=user_figures, max_bullets=max_bullets,
+        user_figures=user_figures, max_bullets=ceiling,
         nonce=nonce or uuid.uuid4().hex[:8], notes=notes,
-        candidates=tuple(in_range), max_clusters=max_clusters)
+        candidates=tuple(in_range), max_clusters=max_clusters,
+        focus=focus.strip() if focus and focus.strip() else None)
