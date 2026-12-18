@@ -54,6 +54,32 @@ def test_persistent_hallucination_is_never_exportable(d1_raw, run):
     assert result.meter.invocations <= 7
 
 
+class StageRecorder(SimulatedProvider):
+    def __init__(self):
+        super().__init__("faithful")
+        self.stages: list[str] = []
+
+    def invoke(self, **kwargs):
+        self.stages.append(kwargs["stage"])
+        return super().invoke(**kwargs)
+
+
+def test_the_workflow_reviewer_can_be_another_model_and_the_themes_are_saved(d1_raw):
+    writer, reviewer = StageRecorder(), StageRecorder()
+    result = run_workflow(d1_raw, writer, reviewer)
+    assert reviewer.stages == ["reviewer"] and "reviewer" not in writer.stages
+    assert result.themes["thesis"] and result.to_dict()["themes"]["clusters"]
+
+
+def test_a_malformed_final_draft_is_a_schema_violation_not_a_crash(d1_raw):
+    class Malformed(SimulatedProvider):
+        def _single(self, payload):
+            return {"professionalSummary": None, "skills": None, "warnings": [],
+                    "bullets": [{"text": "Built a retrieval pipeline"}]}
+    result = run_single(d1_raw, Malformed())
+    assert result.status == "violations" and "schema" in result.report.codes and result.pruned == []
+
+
 def test_vacancy_term_is_blocked_end_to_end():
     ctx = raw_context("d5-vacancy-mismatch")
     result = run_single(ctx, SimulatedProvider("hallucinating"))

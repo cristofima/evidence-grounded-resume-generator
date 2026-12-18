@@ -7,12 +7,14 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from ..contracts.schemas import STAGE_SCHEMAS
+from jsonschema import Draft202012Validator
+
+from ..contracts.schemas import CV_OUTPUT_SCHEMA, STAGE_SCHEMAS
 from ..evidence.context import MAX_TRIAGE_RECORDS, RunContext
 from ..evidence.triage import Triage, TriageGroup
 from ..models.base import ModelProvider, ProviderError
 from ..models.metering import Meter
-from ..validation.gate import Report, assemble, validate_output
+from ..validation.gate import Report, assemble, prune_unknown_citations, prune_unproven_skills, validate_output
 from .prompts import render_user, system_for
 
 
@@ -26,6 +28,8 @@ class RunResult:
     first_pass_clean: bool = False
     first_pass_codes: list[str] = field(default_factory=list)
     review: dict[str, Any] | None = None  # reviewer verdict on the first draft, workflow only
+    themes: dict[str, Any] | None = None  # the analyst's thesis, themes and uncovered stages, workflow only
+    pruned: list[str] = field(default_factory=list)  # what code removed from the final output (made-up IDs, unproven skills)
     first_draft: dict[str, Any] | None = None  # assembled output of the first generation, before any repair
     triage: Triage | None = None  # shared judgments (IDs and grades only); enough to replay the context offline
     gaps: list[str] = field(default_factory=list)
@@ -43,7 +47,8 @@ class RunResult:
             "violations": [str(i) for i in self.report.violations] if self.report else [],
             "warnings": [str(i) for i in self.report.warnings] if self.report else [],
             "vacancyGaps": self.gaps, "firstPassClean": self.first_pass_clean,
-            "firstPassCodes": self.first_pass_codes, "review": self.review, "error": self.error,
+            "firstPassCodes": self.first_pass_codes, "review": self.review, "themes": self.themes,
+            "prunedFinal": self.pruned, "error": self.error,
             "triage": self.triage.to_dict() if self.triage else None,
             "metrics": {
                 "invocations": self.meter.invocations, "retries": self.meter.retries,
@@ -54,6 +59,7 @@ class RunResult:
 
 
 GATED_STAGES = frozenset({"single", "writer"})  # the deterministic gate validates these replies, with better feedback
+CV_OUTPUT_VALIDATOR = Draft202012Validator(CV_OUTPUT_SCHEMA)
 MAX_PARALLEL_TRIAGE = 4
 TRIAGE_MAX_TOKENS = 12000  # a reply lists every ID of the batch, and reasoning tokens count against the limit
 
@@ -123,7 +129,14 @@ def verify_flags(meter: Meter, provider: ModelProvider, ctx: RunContext, triage:
 
 
 def _finish(result: RunResult, ctx: RunContext, started: float, generation: dict[str, Any]) -> RunResult:
-    result.output = assemble(generation, ctx)
+    output = assemble(generation, ctx)
+    # Pruning reads the draft's structure, so it runs only on a draft that fits the schema; a malformed one goes
+    # straight to the gate, which reports it as a schema violation.
+    if CV_OUTPUT_VALIDATOR.is_valid(output):
+        before = len(output["warnings"])
+        output = prune_unproven_skills(prune_unknown_citations(output, ctx), ctx)
+        result.pruned = output["warnings"][before:]
+    result.output = output
     result.report = validate_output(result.output, ctx)
     result.status = "ok" if result.report.ok else "violations"
     result.gaps = list(result.triage.unmet_requirements) if result.triage else []
@@ -162,10 +175,11 @@ def run_single(ctx: RunContext, provider: ModelProvider) -> RunResult:
         return result
 
 
-def run_workflow(ctx: RunContext, provider: ModelProvider) -> RunResult:
+def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvider | None = None) -> RunResult:
     """Architecture B: triage, analyst, parallel skills and relevance, writer, reviewer, at most one revision.
 
-    A fixed sequence of specialized model calls: a workflow, not autonomous multi-agent delegation.
+    A fixed sequence of specialized model calls: a workflow, not autonomous multi-agent delegation. The reviewer may be
+    another model than the one that writes, which removes the bias of a model reviewing its own text.
     """
     started, result = time.perf_counter(), RunResult("workflow", "error")
     meter = result.meter
@@ -180,6 +194,7 @@ def run_workflow(ctx: RunContext, provider: ModelProvider) -> RunResult:
         analysis["clusters"] = [
             {**c, "evidenceIds": [i for i in c["evidenceIds"] if i in valid]} for c in analysis["clusters"]]
         analysis["clusters"] = [c for c in analysis["clusters"] if c["evidenceIds"]]
+        result.themes = analysis
 
         branches: dict[str, Callable[[], dict[str, Any]]] = {
             "skills": lambda: _call(meter, provider, ctx, "skills", payload)}
@@ -194,7 +209,7 @@ def run_workflow(ctx: RunContext, provider: ModelProvider) -> RunResult:
             writer_payload["rankings"] = parts["relevance"]
         draft = _call(meter, provider, ctx, "writer", writer_payload)
 
-        review = review_draft(meter, provider, ctx, draft)
+        review = review_draft(meter, reviewer or provider, ctx, draft)
         result.first_draft = assemble(draft, ctx)
         report = validate_output(result.first_draft, ctx)
         result.review = {"verdict": review["verdict"], "issues": review["issues"],

@@ -199,10 +199,13 @@ class SimulatedProvider:
         clusters = []
         for cluster in payload["clusters"]:
             lead = cluster["evidence"][0]
-            clusters.append({"id": cluster["id"], "theme": lead["title"], "summary": lead["title"],
+            clusters.append({"id": cluster["id"], "theme": lead["title"], "system": "software system", "stage": "build",
+                             "outcome": lead["title"], "summary": lead["title"],
                              "evidenceIds": [e["id"] for e in cluster["evidence"]],
                              "confidence": cluster["quality"]})
-        return {"clusters": clusters}
+        thesis = clusters[0]["theme"] if clusters else ""
+        return {"thesis": thesis, "stagesWithoutEvidence": ["design", "evaluate", "deploy", "operate"],
+                "clusters": clusters}
 
     def _skills(self, payload: dict[str, Any]) -> dict[str, Any]:
         return {"skills": self._skill_groups(payload["clusters"])}
