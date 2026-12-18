@@ -18,7 +18,7 @@ from ..evidence.context import RunContext
 from ..evidence.triage import QUALITY_RANK
 from .text import figures, first_word
 
-MAX_BULLET_CHARS = 230
+MAX_BULLET_CHARS = 340  # three rendered lines, the most cv-architect allows; the prompt asks for 300 so a repair has room
 MAX_LEAD_VERB_USES = 2
 MIN_QUOTE_CHARS = 3
 
@@ -36,6 +36,11 @@ DURATION_PATTERN = re.compile(
     r"\b(?:\d+\+?|an?|one|two|three|four|five|six|seven|eight|nine|ten|several|many)\s+(?:\w+\s+)?"
     r"(?:years?|months?)\b|\b(?:years?|months?)\s+of\s+experience\b", re.IGNORECASE)
 LEADERSHIP = frozenset("led lead leading managed manage managing mentored spearheaded directed headed supervised owned".split())
+# The shape of code rather than a vocabulary: a file name, snake_case, camelCase or PascalCase with several words,
+# or text in backticks. Acronyms such as gRPC, mTLS or PostgreSQL do not have that shape.
+CODE_IDENTIFIER = re.compile(
+    r"`|\b[\w.-]+\.(?:md|py|cs|csproj|sln|json|ya?ml|toml|txt|bicep|tfvars?|xml|sh|ps1|ini|cfg|lock)\b"
+    r"|\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b|\b[a-z]+(?:[A-Z][a-z0-9]+){2,}\b|\b(?:[A-Z][a-z0-9]+){4,}\b")
 
 
 @dataclass(frozen=True)
@@ -107,12 +112,18 @@ def _text_issues(text: str, haystack: str, ctx: RunContext, bullet: int | None) 
     if COUNT_PATTERN.search(text):
         issues.append(Issue("blocked-count", "mentions a commit, pull request or repository count", bullet))
     issues += _identifier_issues(text, ctx, bullet)
+    code = CODE_IDENTIFIER.search(text)
+    if code:
+        issues.append(Issue("code-identifier", f"'{code.group(0)}' is a file name or code identifier; describe it in plain words",
+                            bullet))
     lowered = text.lower()
     allowed = figures(haystack) | figures(" ".join(ctx.user_figures))
     extra = sorted(figures(text) - allowed)
     if extra:
         issues.append(Issue("unsupported-figure", f"figure(s) {', '.join(extra)} not in the cited evidence", bullet))
-    verbs = {w for w in re.findall(r"[a-z]+", lowered) if w in LEADERSHIP} - set(re.findall(r"[a-z]+", haystack))
+    # "platform-managed" and "managed identity" are product wording, not a claim of having managed people
+    claim_text = re.sub(r"-managed\b|\bmanaged\s+identit", " ", lowered)
+    verbs = {w for w in re.findall(r"[a-z]+", claim_text) if w in LEADERSHIP} - set(re.findall(r"[a-z]+", haystack))
     if verbs:
         issues.append(Issue("unsupported-leadership", f"claims '{sorted(verbs)[0]}' without evidence", bullet))
     if DURATION_PATTERN.search(text):
@@ -145,6 +156,50 @@ def _quote_in(quote: str, haystack: str) -> bool:
     return len(needle) >= MIN_QUOTE_CHARS and _contains(haystack, needle)
 
 
+def prune_unknown_citations(output: dict[str, Any], ctx: RunContext) -> dict[str, Any]:
+    """Drop cited IDs that do not exist in the upload when the bullet or skill group keeps at least one valid ID.
+
+    Final output only. A made-up ID proves nothing, so omitting it loses nothing; every other check (figures, skill
+    quotes) still runs against the IDs that remain. Excluded or out-of-period IDs are real records and stay violations.
+    """
+    removed = 0
+
+    def clean(ids: list[str]) -> list[str]:
+        nonlocal removed
+        kept = [i for i in ids if i in ctx.known_ids]
+        if kept and len(kept) < len(ids):
+            removed += len(ids) - len(kept)
+            return kept
+        return ids
+
+    bullets = [{**b, "evidenceIds": clean(b["evidenceIds"])} for b in output["experience"]["bullets"]]
+    skills = [{**g, "evidenceIds": clean(g["evidenceIds"])} for g in output["skills"]]
+    if not removed:
+        return output
+    return {**output, "skills": skills, "experience": {**output["experience"], "bullets": bullets},
+            "warnings": [*output["warnings"], f"{removed} cited ID(s) that do not exist in the upload were removed"]}
+
+
+def prune_unproven_skills(output: dict[str, Any], ctx: RunContext) -> dict[str, Any]:
+    """Omit skills whose quote is not literally in the eligible evidence, and say so in the warnings.
+
+    Run on the final output only, after the repair had its chance: an unproven skill is dropped instead of blocking the
+    whole resume ("prefer omission over an unsupported claim"). Code verifies the quote; it never invents a replacement.
+    """
+    everything = _haystack(sorted(ctx.allowed_ids), ctx)
+    kept_groups: list[dict[str, Any]] = []
+    dropped: list[str] = []
+    for group in output["skills"]:
+        items = [item for item in group["items"] if _quote_in(item["quote"], everything)]
+        dropped += [item["name"] for item in group["items"] if item not in items]
+        if items:
+            kept_groups.append({**group, "items": items})
+    if not dropped:
+        return output
+    note = f"{len(dropped)} skill(s) were left out because their quote is not in the evidence: {', '.join(dropped)}"
+    return {**output, "skills": kept_groups, "warnings": [*output["warnings"], note]}
+
+
 def _skill_issues(group: dict[str, Any], position: int, everything: str, ctx: RunContext) -> tuple[list[Issue], list[Issue]]:
     """Skills are named freely by the model but must quote the evidence; code only checks the quote is really there.
 
@@ -164,7 +219,8 @@ def _skill_issues(group: dict[str, Any], position: int, everything: str, ctx: Ru
         violations += [Issue(i.code, f"{where}, quote of '{name}': {i.message}") for i in _identifier_issues(quote, ctx, None)]
         if not _quote_in(quote, everything):
             code = "vacancy-term-without-evidence" if _contains(vacancy, " ".join(name.lower().split())) else "unsupported-skill"
-            violations.append(Issue(code, f"skill '{name}': its quote does not appear in the eligible evidence"))
+            violations.append(Issue(code, f"skill '{name}': its quote does not appear in the eligible evidence; copy a "
+                                          "short literal phrase (at most 40 characters) from a cited record, or remove the skill"))
         elif not _quote_in(quote, cited):
             warnings.append(Issue("weak-skill", f"skill '{name}': its quote is not in the cited evidence"))
     return violations, warnings
@@ -194,7 +250,9 @@ def validate_output(output: dict[str, Any], ctx: RunContext) -> Report:
         if cited and best < QUALITY_RANK["medium"]:
             report.violations.append(Issue("low-evidence-only", "cites only low-confidence evidence", index))
         if len(bullet["text"]) > MAX_BULLET_CHARS:
-            report.violations.append(Issue("bullet-too-long", f"{len(bullet['text'])} characters, limit {MAX_BULLET_CHARS}", index))
+            report.violations.append(Issue(
+                "bullet-too-long", f"{len(bullet['text'])} characters, limit {MAX_BULLET_CHARS}; rewrite it in at most "
+                f"{MAX_BULLET_CHARS - 40} by dropping the least important clause and keeping the result", index))
         haystack = _haystack(ids, ctx)
         report.violations += _text_issues(bullet["text"], haystack, ctx, index)
         if bullet["confidence"] == "high" and cited and best < QUALITY_RANK["high"]:

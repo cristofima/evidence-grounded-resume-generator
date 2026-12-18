@@ -49,15 +49,51 @@ def set_items(*items):
     (set_text("Built retrieval with Amazon Bedrock - a pipeline for embeddings"), "style-dash"),
     (set_text("Leveraged Amazon Bedrock to build a retrieval pipeline"), "style-cliche"),
     (set_text("Built retrieval " + "pipeline " * 40), "bullet-too-long"),
+    (set_text("Updated ARCHITECTURE.md for the Amazon Bedrock retrieval pipeline"), "code-identifier"),
+    (set_text("Removed the search_documents tool from the Amazon Bedrock retrieval pipeline"), "code-identifier"),
+    (set_text("Added clientOperationId to the Amazon Bedrock retrieval pipeline"), "code-identifier"),
+    (set_text("Introduced McpOutputConformanceFilter in the Amazon Bedrock retrieval pipeline"), "code-identifier"),
     (lambda g: g["skills"][0]["items"].append(skill("Kubernetes", "kubernetes")), "unsupported-skill"),
 ])
 def test_violation_codes(d1, mutate, code):
     assert code in check(d1, mutate).codes
 
 
+def test_a_two_line_bullet_is_allowed_but_not_a_paragraph(d1):
+    assert check(d1, set_text("Built retrieval " + "pipeline " * 31)).ok
+    assert "bullet-too-long" in check(d1, set_text("Built retrieval " + "pipeline " * 40)).codes
+
+
+def test_managed_identity_wording_is_not_a_leadership_claim(d1):
+    assert check(d1, set_text("Built retrieval on platform-managed identity through Amazon Bedrock")).ok
+    assert check(d1, set_text("Built retrieval using managed identities and Amazon Bedrock")).ok
+    assert "unsupported-leadership" in check(d1, set_text("Managed retrieval delivery using Amazon Bedrock")).codes
+
+
 def test_skill_quote_found_elsewhere_in_the_evidence_is_only_a_citation_warning(d1):
     report = check(d1, set_items(skill("AWS CDK", "CDK stack")))
     assert report.ok and any(w.code == "weak-skill" for w in report.warnings)
+
+
+def test_cited_ids_that_do_not_exist_are_removed_only_when_valid_ones_remain(d1):
+    from evidence_grounded_resume_generator.validation.gate import prune_unknown_citations
+    output = assemble(copy.deepcopy(GOOD), d1)
+    output["experience"]["bullets"][0]["evidenceIds"] = ["pr-171", "pr-999"]
+    pruned = prune_unknown_citations(output, d1)
+    assert pruned["experience"]["bullets"][0]["evidenceIds"] == ["pr-171"] and validate_output(pruned, d1).ok
+    assert any("do not exist" in w for w in pruned["warnings"])
+    output["experience"]["bullets"][0]["evidenceIds"] = ["pr-999"]
+    assert "unknown-evidence-id" in validate_output(prune_unknown_citations(output, d1), d1).codes
+
+
+def test_an_unproven_skill_is_left_out_of_the_final_output_with_a_warning(d1):
+    from evidence_grounded_resume_generator.validation.gate import prune_unproven_skills
+    output = assemble(copy.deepcopy(GOOD), d1)
+    output["skills"][0]["items"].append(skill("Terraform", "terraform modules"))
+    pruned = prune_unproven_skills(output, d1)
+    assert [i["name"] for i in pruned["skills"][0]["items"]] == ["Amazon Bedrock"]
+    assert any("Terraform" in w for w in pruned["warnings"]) and validate_output(pruned, d1).ok
+    assert prune_unproven_skills(assemble(copy.deepcopy(GOOD), d1), d1)["warnings"] == []
 
 
 def test_skill_category_and_items_get_the_same_text_checks_as_bullets(d1):
@@ -70,6 +106,15 @@ def test_skill_category_and_items_get_the_same_text_checks_as_bullets(d1):
     ]:
         assert code in check(d1, mutate).codes, code
     assert check(d1, set_items(bedrock, skill("Retrieval-augmented generation", "retrieval-augmented"))).ok
+
+
+def test_plain_technology_names_and_acronyms_are_not_code_identifiers(d1):
+    text = "Built a gRPC and OpenTelemetry retrieval pipeline on PostgreSQL, Node.js, AzureDevOps and mTLS with Amazon Bedrock"
+    assert "code-identifier" not in check(d1, set_text(text)).codes
+
+
+def test_a_skill_name_may_not_be_a_file_name(d1):
+    assert "code-identifier" in check(d1, set_items(skill("retrieval_pipeline.py", "Amazon Bedrock"))).codes
 
 
 def test_malformed_model_warnings_do_not_crash_assembly(d1):
