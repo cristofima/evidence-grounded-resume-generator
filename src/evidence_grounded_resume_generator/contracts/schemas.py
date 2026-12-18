@@ -32,13 +32,19 @@ GENERATION_SCHEMA = _obj({
     "warnings": {"type": "array", "items": {"type": "string"}},
 })
 
-CLUSTERS_SCHEMA = _obj({"clusters": {"type": "array", "items": _obj({
-    "id": {"type": "string"},
-    "theme": {"type": "string"},
-    "summary": {"type": "string"},
-    "evidenceIds": _IDS,
-    "confidence": {"enum": ["high", "medium", "low"]},
-})}})
+CLUSTERS_SCHEMA = _obj({
+    "thesis": {"type": "string"},
+    "stagesWithoutEvidence": {"type": "array", "items": {"enum": ["design", "build", "evaluate", "deploy", "operate"]}},
+    "clusters": {"type": "array", "items": _obj({
+        "id": {"type": "string"},
+        "theme": {"type": "string"},
+        "system": {"type": "string"},
+        "stage": {"enum": ["design", "build", "evaluate", "deploy", "operate", "other"]},
+        "outcome": {"type": "string"},
+        "summary": {"type": "string"},
+        "evidenceIds": _IDS,
+        "confidence": {"enum": ["high", "medium", "low"]},
+    })}})
 
 # What the shared triage step returns: judgments as IDs and grades; code decides what each one may do.
 TRIAGE_SCHEMA = _obj({

@@ -13,7 +13,7 @@ from .evaluation.matrix import (acceptance, build_scenario_context, evaluate, lo
                                 review_finished, to_markdown)
 from .evaluation.runinfo import build_run_info, now
 from .evidence.activity import InputError, load_activity_paths
-from .generation.strategies import STRATEGIES
+from .generation.strategies import STRATEGIES, run_workflow
 from .markdown import to_markdown as cv_markdown
 from .models.base import ModelProvider
 from .models.bedrock import BedrockProvider
@@ -71,10 +71,20 @@ def cmd_generate(args: argparse.Namespace) -> int:
     scenario = load_scenario(Path(args.scenario))
     ctx = build_scenario_context([Path(p) for p in args.activity], scenario)
     provider: ModelProvider = _provider_factory(args)()
-    result = STRATEGIES[args.strategy](ctx, provider)
+    if args.reviewer_model_id:
+        if args.strategy != "workflow" or args.provider != "bedrock":
+            print("error: --reviewer-model-id needs --strategy workflow and --provider bedrock", file=sys.stderr)
+            return 1
+        reviewer = BedrockProvider(args.reviewer_model_id, args.region, structured="auto")
+        result = run_workflow(ctx, provider, reviewer)
+    else:
+        result = STRATEGIES[args.strategy](ctx, provider)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "result.json").write_text(json.dumps(result.to_dict(), indent=2), encoding="utf-8")
+    saved = result.to_dict()
+    if args.reviewer_model_id:
+        saved["reviewerModel"] = args.reviewer_model_id
+    (out / "result.json").write_text(json.dumps(saved, indent=2), encoding="utf-8")
     if result.status == "ok" and result.output:
         (out / "cv.md").write_text(cv_markdown(result.output), encoding="utf-8")
     print(f"status={result.status} invocations={result.meter.invocations} "
@@ -159,6 +169,9 @@ def main(argv: list[str] | None = None) -> int:
     generate.add_argument("--scenario", required=True, help="JSON: company, role, start, end, vacancy, ...")
     generate.add_argument("--strategy", choices=list(STRATEGIES), default="single")
     generate.add_argument("--out", default="results/generate")
+    generate.add_argument("--reviewer-model-id",
+                          help="workflow on Bedrock only: another model for the reviewer, so a model does not review "
+                               "its own text (recorded as reviewerModel in result.json)")
     _add_provider_args(generate)
     generate.set_defaults(handler=cmd_generate)
 

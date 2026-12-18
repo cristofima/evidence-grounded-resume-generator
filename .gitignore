@@ -6,6 +6,7 @@ __pycache__/
 .ruff_cache/
 # Real exports and the alias map contain private data; only samples/ is public.
 exports/
+private-exports/
 alias-map.json
 results/
 *.pdf

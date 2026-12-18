@@ -42,13 +42,11 @@ class Commit:
     date: str
     subject: str
     body: str
-    files: tuple[str, ...]
 
 
 def git_commits(run: Runner, repo: Path, authors: list[str], since: str, until: str | None) -> list[Commit]:
     """Non-merge commits by any of the authors (a git --author pattern: name or email), newest first."""
-    cmd = ["git", "log", "--no-merges", f"--since={since}", "--name-only",
-           "--pretty=format:%x1e%H%x1f%aI%x1f%s%x1f%b%x1d"]
+    cmd = ["git", "log", "--no-merges", f"--since={since}", "--pretty=format:%x1e%H%x1f%aI%x1f%s%x1f%b%x1d"]
     cmd += [f"--author={author}" for author in authors]
     if until:
         cmd.append(f"--until={until}")
@@ -60,10 +58,9 @@ def git_commits(run: Runner, repo: Path, authors: list[str], since: str, until: 
             return []
         raise
     for chunk in output.split("\x1e")[1:]:
-        head, _, files = chunk.partition("\x1d")
+        head = chunk.split("\x1d", 1)[0]
         sha, when, subject, body = (head.split("\x1f") + ["", "", "", ""])[:4]
-        commits.append(Commit(sha, when[:10], subject.strip(), TRAILERS.sub("", body).strip(),
-                              tuple(f for f in files.split("\n") if f.strip())))
+        commits.append(Commit(sha, when[:10], subject.strip(), TRAILERS.sub("", body).strip()))
     return commits
 
 

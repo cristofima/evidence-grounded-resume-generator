@@ -1,0 +1,117 @@
+# End-to-end guide: from Git history to CV bullets
+
+This is the whole journey of the proof of concept, in order. Every step says what goes in, what comes out and where it can
+stop. Use only your own repositories, and keep real exports in a gitignored folder (`private-exports/`, `exports/` or
+`results/`); only synthetic data belongs in `samples/`.
+
+| # | Step | Command | Output |
+|---|---|---|---|
+| 1 | Collect | `scripts\export_activity.py` | one `repo-*.activity.json` per repository, `manifest.json`, private `alias-map.json` |
+| 2 | Read the manifest | open `manifest.json` | warnings: cuts, empty or failed repositories |
+| 3 | Check | `resume-evidence check` | record count, date range, records per repository |
+| 4 | Write the scenario | a `.scenario.json` file | employer, role and dates, which the model never supplies |
+| 5 | Generate | `resume-evidence generate` | `result.json` and, only if the gate passes, `cv.md` |
+| 6 | Review | read `result.json` | violations, warnings, triage, cost |
+
+## 1. Collect
+
+```powershell
+uv run python scripts\export_activity.py --repo C:\work\repo-one --repo C:\work\repo-two `
+    --author "me@example.com" --since 2026-01-01 --with-prs --gh-user <gh-login> --out-dir private-exports\my-run
+```
+
+- `--author` is a git pattern; pass it once per address or name you have committed with (case and display names differ
+  between machines). Without it the script uses `git config user.email` of the first repository, and silently misses
+  commits made under other addresses.
+- `--gh-user` picks the gh account. `--gh-author` is the login of the pull request author when it is not that account.
+- A single repository must stay under 640 records for one run (step 5). Export per repository or narrow `--since`.
+- Use `--no-cache` to refetch merged pull request details; otherwise they are cached under `<out-dir>\.cache\`.
+
+## 2. Read the manifest
+
+`manifest.json` lists each repository with `status` (`exported`, `empty`, `skipped`, `failed`) and warnings. Look for:
+
+- `commit message(s) cut` / `pull request description(s) cut at 5000 characters`: the upload schema's limit; everything
+  below it is kept whole. File lists and comments are not collected.
+- `linked issue(s) beyond 5 per pull request were left out`: some linked issues are not evidence.
+- `no merged pull requests by '<author>' although the repository has some`: wrong `--gh-author` or `--gh-user`.
+- `no GitHub origin remote`: pull requests and issues were skipped for that repository.
+
+## 3. Check
+
+```powershell
+uv run resume-evidence check --activity private-exports\my-run\repo-a.activity.json
+```
+
+Validates the files against the upload schema without any model call. A folder is accepted too, but see the limit below.
+
+## 4. Write the scenario
+
+```json
+{ "company": "Example Corp", "role": "Software Engineer", "start": "2026-04", "end": "Present" }
+```
+
+Optional: `vacancy` (text of the job, treated as untrusted), `user_figures` (numbers you confirm are true),
+`focus` (your own one-line positioning: what the product is and the emphasis you want; it guides the choice and order
+of themes and never supplies a fact), `max_bullets`, `max_clusters` (groups the writing steps see, default 24) and
+`max_triage_batches` (raises the 8-call cost guard).
+`max_bullets` is a hard maximum, not a target: unset, it is about one bullet per month of the period (at least 4, at
+most 12, the largest value allowed). The agents write one bullet per distinct accomplishment, merge only the changes of
+one initiative, keep the strongest when there are more, and you choose which to use. The employer, role and dates in
+the CV come from this file.
+
+## 5. Generate
+
+```powershell
+uv run resume-evidence generate --activity private-exports\my-run\repo-a.activity.json `
+    --scenario my-role.scenario.json --strategy single --out private-exports\my-run\cv-a
+```
+
+What the app does after the export:
+
+1. **Load and validate** the records and keep those inside the scenario period.
+2. **Triage** (one shared model call per batch of at most 80 records, in parallel): flags instruction-like text, groups
+   records into initiatives and grades their quality. Pull requests stay whole with their commits. A period that needs
+   more than 8 triage calls (about 640 records) is refused with the real count, never cut silently; set
+   `max_triage_batches` in the scenario to run a longer history knowingly, or export per repository.
+3. **Verify the flags**: a second call sees only flagged records and keeps a flag only if it confirms it.
+4. **Themes and writing**: `single` does everything in one call; `workflow` runs the theme analyst (groups of several
+   pull requests become one accomplishment, with its system, stage, decision and result, plus a thesis and the
+   lifecycle stages with no evidence), skills, relevance, writer and reviewer as fixed steps (`--reviewer-model-id`
+   makes the reviewer another model). Both share the constraints prompt and the gate. The themes are saved in
+   `result.json` under `themes`.
+5. **Gate** (`validation/gate.py`): deterministic checks. Every bullet and skill must cite real evidence IDs; no figure,
+   company, URL or hash the evidence does not contain; no dash connectors, banned cliches or repeated lead verbs. One
+   repair attempt is allowed.
+6. **Export** `cv.md` only when the status is `ok`.
+
+Exit code: 0 `ok`, 2 violations or error, 3 insufficient evidence (refused with no generation call).
+
+For a real run, use a Bedrock provider and keep the settings you will compare later:
+
+```powershell
+$env:AWS_PROFILE = "resume-evidence"
+uv run resume-evidence generate --provider bedrock --model-id openai.gpt-oss-120b-1:0 --reasoning-effort low ...
+```
+
+Your records are sent to the model you choose. Do not use a repository you are not allowed to share with that
+account (an employer's private repository, for example) without permission.
+
+Without `--provider bedrock` the simulated provider runs. It proves the harness, never quality: its writer repeats one
+lead verb, so a simulated run over a large history can end as `violations` even when the harness works.
+
+## 6. Review the result
+
+`result.json` carries `status`, `output` (skills, summary, bullets with their evidence IDs), `violations`, `warnings`
+(`weak-skill`, `anchor-not-cited` and similar, which do not block the export), `triage` (groups, flagged and released
+IDs) and `metrics` (calls, tokens, retries, latency). A bullet is accepted because its IDs exist and its text passes the
+rules; the gate cannot tell whether a skill's quote really shows that skill, or catch a mild embellishment. Read each
+bullet next to the commits and pull requests it cites before using it.
+
+`resume-evidence review` runs a model reviewer over finished outputs of an `evaluate --keep-outputs` run. It adds
+findings; it never overrides the gate.
+
+## Samples
+
+`samples/d1` to `d11` are the evaluation matrix (`evaluate`). `samples/long-history/` is a synthetic export shaped like a
+real one (about 580 records, full-length pull request and commit text, issues, 34-commit families, no file lists). It is outside the matrix on purpose; regenerate it with `uv run python scripts\make_long_history_sample.py`.

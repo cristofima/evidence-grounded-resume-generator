@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from datetime import date
 
 import pytest
 
@@ -106,6 +107,39 @@ def test_a_large_period_is_split_into_triage_batches_and_nothing_is_dropped():
     assert sorted(r["id"] for b in batches for r in b["records"]) == sorted(r.id for r in raw.candidates)
     ctx = triaged(raw)
     assert len(ctx.clusters) == 12 and any("left out" in n for n in ctx.notes)
+
+
+def test_a_scenario_may_raise_the_triage_call_limit_knowingly():
+    over = MAX_TRIAGE_RECORDS * MAX_TRIAGE_BATCHES + 1
+    ctx = build_context(load_activity({"activities": records(over)}), company="A", role="B", start="2026-01",
+                        end="2026-06", today=TODAY, max_triage_batches=MAX_TRIAGE_BATCHES + 1)
+    assert len(ctx.candidates) == over
+
+
+def test_writing_steps_see_the_pull_request_text_and_the_focus_beyond_the_triage_view():
+    long_text = "Replaces a custom retry layer with a platform capability. " * 40
+    ctx = build_context(
+        load_activity({"activities": records(2, description=long_text)}), company="A", role="B", start="2026-01",
+        end="2026-06", today=TODAY, focus="  An MCP server for project data  ")
+    shown = triaged(ctx).payload()
+    assert shown["focus"] == "An MCP server for project data"
+    assert len(shown["clusters"][0]["evidence"][0]["description"]) == 1500
+    assert len(ctx.triage_payloads()[0]["records"][0]["description"]) == 600
+
+
+def test_the_bullet_ceiling_follows_the_period_unless_the_scenario_sets_it():
+    from evidence_grounded_resume_generator.contracts.schemas import CV_OUTPUT_SCHEMA
+    from evidence_grounded_resume_generator.evidence.context import MAX_BULLET_CEILING, default_max_bullets
+    assert [default_max_bullets(date(2026, 4, 7), last) for last in (date(2026, 4, 30), date(2026, 12, 17),
+                                                                       date(2028, 12, 17))] == [4, 9, 12]
+    acts = load_activity({"activities": records(2)})
+    kwargs = dict(company="A", role="B", start="2026-01", end="2026-06", today=TODAY)
+    assert build_context(acts, **kwargs).max_bullets == 6
+    assert build_context(acts, max_bullets=3, **kwargs).max_bullets == 3
+    for wrong in (0, MAX_BULLET_CEILING + 1):
+        with pytest.raises(InputError, match="max_bullets"):
+            build_context(acts, max_bullets=wrong, **kwargs)
+    assert CV_OUTPUT_SCHEMA["properties"]["experience"]["properties"]["bullets"]["maxItems"] == MAX_BULLET_CEILING
 
 
 def test_a_period_too_big_to_triage_is_refused_instead_of_cut():
