@@ -144,6 +144,71 @@ plus a thesis and the lifecycle stages with no evidence. The writer writes one b
 list of pull requests. The writing steps see a pull request description up to 1,500 characters (the triage sees 600).
 The workflow reviewer may be another model (`--reviewer-model-id`), so a model does not review its own text.
 
+## Private AWS API and local review UI
+
+The CDK stack in `infra/` defines an AWS_IAM-authorized workflow. API Gateway requires SigV4 and
+`execute-api:Invoke` permission. This is not a VPC-only API, but it does not expose unauthenticated routes. The
+review interface is served locally; a small Python proxy signs only the supported job routes with the local AWS
+profile. AWS credentials never enter the browser.
+
+```mermaid
+sequenceDiagram
+    Browser->>Local proxy: POST /api/jobs
+    Local proxy->>API Gateway: POST /jobs (SigV4)
+    API Gateway->>Local proxy: jobId + presigned S3 POST
+    Browser->>S3: upload activity.json
+    S3->>Processor Lambda: object-created event
+    Processor Lambda->>Bedrock: run existing strategy and gate
+    Processor Lambda->>DynamoDB: update job status
+    Browser->>Local proxy: GET /api/jobs/{jobId}
+    Local proxy->>API Gateway: GET /jobs/{jobId} (SigV4)
+    API Gateway->>Local proxy: status + short-lived result URL
+    Browser->>S3: fetch generated result
+    Browser->>Local proxy: POST /api/jobs/{jobId}/export
+    Local proxy->>API Gateway: POST /jobs/{jobId}/export (SigV4)
+    API Gateway->>Local proxy: gate findings + Markdown only when allowed
+```
+
+`POST /jobs` accepts `company`, `role`, `start`, `end`, and optional `strategy` and `vacancy`. Upload the activity JSON
+using the returned presigned POST fields. `GET /jobs/{jobId}` returns status and, when available, a result URL valid for
+60 seconds. Uploads are limited to 5 MB. S3 objects and DynamoDB jobs are configured for seven-day expiration. The
+processor retries transient failures up to three invocations, then records a generic failure code; prompts, evidence
+and generated text are not written to application logs. `POST /jobs/{jobId}/export` rebuilds the evidence context and
+reruns the deterministic gate over the edited output. It returns Markdown only when the gate passes.
+
+To run the local review UI against a deployed stack, configure the API URL and the AWS profile that has permission to
+invoke it:
+
+```powershell
+$env:AWS_PROFILE = "your-profile"
+$env:RESUME_EVIDENCE_API_URL = "https://<api-id>.execute-api.<region>.amazonaws.com/prod"
+$env:RESUME_EVIDENCE_REGION = "us-east-1"
+uv run python scripts\dev_server.py
+```
+
+Open the printed `http://localhost:5173` address. The API URL must be an HTTPS API Gateway execute-api endpoint, and
+its stage CORS `allowedOrigin` must match the local UI origin (default `http://localhost:5173`). The UI displays
+evidence as text, permits editing or removing statements, and asks the server to validate every edit before download.
+Use synthetic activity for demonstrations. The interface and server-side export route have offline coverage; no AWS
+deployment or end-to-end live service test has been run.
+
+The processor uses the existing pipeline and supports a direct Bedrock foundation model ID. It rejects `us.*` and
+`global.*` inference-profile IDs so its `bedrock:InvokeModel` permission can remain scoped to one foundation model.
+The Lambda bundle is built for Linux x86_64 and Python 3.11 using locked dependencies, including when packaging from
+Windows.
+
+```powershell
+Push-Location infra
+npm ci
+npm run synth
+Pop-Location
+```
+
+`npm run synth` creates no AWS resources. Deployment requires CDK bootstrap, an enabled Bedrock model, an IAM-signed
+caller with `execute-api:Invoke`, and an appropriate `allowedOrigin` CDK context for the client. `npm run deploy`
+provisions resources; `npm run destroy` removes the stack and its stored job data. Neither command has been run for
+this implementation. The offline provider tests and CDK synthesis do not replace an AWS deployment test.
+
 ## Samples and scenarios
 
 | Sample | Purpose |
