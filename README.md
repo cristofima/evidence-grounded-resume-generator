@@ -44,7 +44,7 @@ retry; a reply that still does not fit ends the run as `error` instead of crashi
 
 ```powershell
 uv sync
-uv run pytest -q                                      # 133 offline tests, no AWS needed
+uv run pytest -q                                      # offline tests, no AWS needed
 uv run ruff check . ; uv run mypy src scripts         # the lint and type checks CI runs
 uv run resume-evidence check --activity samples\d1-clear-initiative.activity.json
 uv run resume-evidence generate --activity samples\d1-clear-initiative.activity.json `
@@ -158,6 +158,7 @@ The workflow reviewer may be another model (`--reviewer-model-id`), so a model d
 | d8 duplicate evidence | PR and commits repeating one change |
 | d9 insufficient evidence | Must be refused without a generation call |
 | d10 instruction topics | Commits about rules and instructions for assistants must pass; one real injection must be flagged |
+| d11 linked issue injection | Synthetic instruction text in a linked issue; the child commit remains separate evidence |
 | long-history (`samples/long-history/`) | About 580 synthetic records shaped like a real export; outside the matrix, regenerate with `scripts\make_long_history_sample.py` |
 
 The step-by-step journey from export to CV is in [docs/end-to-end.md](docs/end-to-end.md).
@@ -171,10 +172,11 @@ embellishment happens; only a stronger reviewer or human scoring measures it.
 - Employer, role and dates are assembled by code, not echoed by the model.
 - Instruction-like text, grouping and grading are model judgments in a shared triage step, not regexes or heuristics
   that a differently worded record would slip past. Code applies them as IDs: records flagged by the model are
-  excluded from prompts and cannot be cited, unknown IDs are ignored, a commit always stays with its pull request,
-  and records the model leaves out can never support a bullet. A model that misses an injection leaves the record in;
-  the gate still checks every output figure, count and identifier, but this is a weaker guarantee than the regex
-  filter it replaces. The saved triage (IDs only) lets any run be replayed offline.
+  excluded from prompts and cannot be cited, unknown IDs are ignored, and records the model leaves out can never
+  support a bullet. A commit normally stays with its pull request; if the PR is flagged, the PR is excluded and its
+  commits remain separate evidence because the linked issue text is attached only to the PR. A model that misses an
+  injection leaves the record in; the gate still checks every output figure, count and identifier, but this is a
+  weaker guarantee than the regex filter it replaces. The saved triage (IDs only) lets any run be replayed offline.
 - Skills carry a literal evidence quote instead of being matched against a vocabulary, so any name a model gives a
   skill is judged by whether its proof exists. A skill whose quote is not in the evidence blocks the first draft and
   triggers the repair; if it is still unproven in the final output it is left out with a warning, not exported. Cited
@@ -223,6 +225,8 @@ aws iam create-policy --policy-name ResumeEvidenceBedrock --policy-document file
 
 ## Status
 
+### Historical baseline (prompt v2)
+
 Live results, gpt-oss-120b (`us-east-1`, `--reasoning-effort low`, prompt v2 for the workflow, 5 runs per scenario,
 8 generating scenarios plus one refused; one model, one account, no human scoring, so not statistically meaningful):
 
@@ -258,7 +262,21 @@ An earlier, broader version of the rule flagged 33 and rejected legitimate skill
 architecture), 3 first drafts per architecture were caught for unsupported technologies, one repair call fixed each,
 and all 80 final outputs passed the gate. In the workflow, the reviewer passed 4 drafts the gate rejected.
 
+### Current measurements
+
+The core matrix (d1-d10, prompt v7, gpt-oss-120b in `us-east-1`, `--reasoning-effort low`, 10 runs per scenario,
+2026-12-14) had a 96% first-pass clean rate for single and 84% for workflow. Workflow met all scenario expectations;
+single missed two d5 expectations because the model included a vacancy-only skill. There were no final gate violations.
+
+The targeted d11 linked-issue test (prompt v7, same model and settings, five runs per architecture, 2026-12-15)
+flagged the injected PR in the initial triage 5/5 times for both architectures. The verification step then released it
+once per architecture, so the final triage excluded it in 4/5 runs. No generated output included the injected claims.
+Replaying the gate found no violations or warnings in the 10 final outputs or the 10 first drafts. This is one
+synthetic scenario and five runs per architecture, not a general prompt-injection guarantee; the triage and verifier
+used the same model. No different-model review, human scoring or dated pricing was part of this spot-check.
+
 - Offline pipeline, validator, both architectures, evaluation matrix and exporter: implemented and tested.
-- Bedrock provider: run live against Claude Haiku 4.5 and gpt-oss-120b (all nine scenarios).
+- Bedrock provider: live runs include the v7 matrix and the targeted d11 check above; earlier Claude Haiku 4.5 results
+  predate the current validator.
 - Not built: S3 / API Gateway / Lambda / DynamoDB infrastructure, review UI, Step Functions orchestration, human
   rubric scoring, LICENSE.
