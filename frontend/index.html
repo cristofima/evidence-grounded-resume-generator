@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="description" content="Review evidence-grounded resume content before export.">
+    <title>Evidence Resume Workbench</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Evidence Resume Workbench home">
+        <span class="brand-mark" aria-hidden="true">ER</span>
+        <span>Evidence Resume Workbench</span>
+      </a>
+      <span class="private-badge"><span aria-hidden="true"></span> Local session · IAM signed</span>
+    </header>
+
+    <main>
+      <section class="intro">
+        <p class="eyebrow">A careful review, backed by your work</p>
+        <h1>Build a resume from<br><em>what you can prove.</em></h1>
+        <p class="intro-copy">
+          Upload an activity export, confirm the role details, then review every statement against its source.
+          Markdown is available only after the server-side evidence gate passes.
+        </p>
+      </section>
+
+      <section class="panel intake-panel" aria-labelledby="intake-title">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">01 / Start with your context</p>
+            <h2 id="intake-title">Your experience</h2>
+          </div>
+          <span class="step-number">01</span>
+        </div>
+        <form id="job-form">
+          <div class="form-grid">
+            <label class="field">
+              <span>Company</span>
+              <input name="company" required maxlength="120" autocomplete="organization" placeholder="Company name">
+            </label>
+            <label class="field">
+              <span>Role</span>
+              <input name="role" required maxlength="120" autocomplete="organization-title" placeholder="Your role">
+            </label>
+            <label class="field">
+              <span>Start month</span>
+              <input name="start" type="month" required>
+            </label>
+            <label class="field">
+              <span>End month</span>
+              <input name="end" type="month" required>
+              <span class="check-line">
+                <input id="present-role" type="checkbox">
+                <span>This is my current role</span>
+              </span>
+            </label>
+            <label class="field field-wide">
+              <span>Target role description <small>Optional</small></span>
+              <textarea name="vacancy" rows="3" maxlength="10000" placeholder="Paste a job description to help focus the review."></textarea>
+            </label>
+            <label class="field">
+              <span>Generation path</span>
+              <select name="strategy">
+                <option value="workflow">Review workflow</option>
+                <option value="single">Single call</option>
+              </select>
+            </label>
+            <label class="field field-wide upload-field">
+              <span>Engineering activity export <small>JSON · up to 5 MB</small></span>
+              <input name="activity" type="file" accept=".json,application/json" required>
+              <span class="field-hint">Use a synthetic sample for a safe demo. Your file is uploaded to your private AWS workspace.</span>
+            </label>
+          </div>
+          <div class="form-footer">
+            <p class="privacy-note"><span aria-hidden="true">✳</span> Your AWS credentials stay on this machine. The browser never receives them.</p>
+            <button class="button button-primary" type="submit">
+              <span>Generate review</span><span aria-hidden="true">↗</span>
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <div id="status-message" class="status-message" role="status" aria-live="polite" hidden></div>
+
+      <section id="review-section" class="review-section" hidden aria-labelledby="review-title">
+        <div class="panel-heading review-heading">
+          <div>
+            <p class="eyebrow">02 / Review and refine</p>
+            <h2 id="review-title">Your evidence-backed draft</h2>
+          </div>
+          <span id="job-status" class="status-pill">Waiting</span>
+        </div>
+
+        <div id="review-content"></div>
+      </section>
+    </main>
+
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+    <aside id="evidence-drawer" class="evidence-drawer" aria-labelledby="drawer-title" aria-hidden="true">
+      <div class="drawer-header">
+        <div>
+          <p class="eyebrow">Source material</p>
+          <h2 id="drawer-title">Supporting evidence</h2>
+        </div>
+        <button id="close-drawer" class="icon-button" type="button" aria-label="Close evidence drawer">×</button>
+      </div>
+      <p class="drawer-note">Raw export text is untrusted. It is displayed as text and never interpreted as markup.</p>
+      <div id="drawer-evidence" class="drawer-evidence"></div>
+    </aside>
+
+    <footer class="page-footer">
+      <span>Evidence first. Claims second.</span>
+      <span>Private developer preview</span>
+    </footer>
+  </body>
+</html>

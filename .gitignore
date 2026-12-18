@@ -14,3 +14,8 @@ results/
 coverage.xml
 .coverage
 code-coverage-results.md
+
+infra/build/
+infra/cdk.out/
+infra/node_modules/
+/build/

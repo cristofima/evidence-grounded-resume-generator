@@ -1,0 +1,463 @@
+"use strict";
+
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const TERMINAL_STATUSES = new Set([
+  "SUCCEEDED",
+  "INSUFFICIENT_EVIDENCE",
+  "REJECTED",
+  "FAILED",
+]);
+const form = document.querySelector("#job-form");
+const statusMessage = document.querySelector("#status-message");
+const reviewSection = document.querySelector("#review-section");
+const reviewContent = document.querySelector("#review-content");
+const jobStatus = document.querySelector("#job-status");
+const drawer = document.querySelector("#evidence-drawer");
+const drawerEvidence = document.querySelector("#drawer-evidence");
+const drawerBackdrop = document.querySelector("#drawer-backdrop");
+const presentCheckbox = document.querySelector("#present-role");
+const endInput = form.elements.end;
+
+let activeJobId = null;
+let currentOutput = null;
+let gateReport = { violations: [], warnings: [], exportAllowed: false };
+let evidenceById = new Map();
+let allEvidenceIds = [];
+
+function node(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+function setStatus(message, kind = "busy") {
+  statusMessage.hidden = false;
+  statusMessage.dataset.kind = kind;
+  statusMessage.textContent = message;
+}
+
+function hideStatus() {
+  statusMessage.hidden = true;
+  statusMessage.textContent = "";
+}
+
+async function responseJson(response, allowUnprocessable = false) {
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error(`The server returned an unreadable response (${response.status}).`);
+  }
+  if (!response.ok && !(allowUnprocessable && response.status === 422)) {
+    throw new Error(payload.error || `The request failed (${response.status}).`);
+  }
+  return payload;
+}
+
+async function api(path, options = {}, allowUnprocessable = false) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { "Content-Type": "application/json", ...options.headers },
+  });
+  return responseJson(response, allowUnprocessable);
+}
+
+function addEvidenceButton(parent, ids, label = "View evidence") {
+  const button = node("button", "evidence-link", `${label} · ${ids.length}`);
+  button.type = "button";
+  button.addEventListener("click", () => openEvidence(ids));
+  parent.append(button);
+}
+
+function addField(parent, labelText, value, options = {}) {
+  const input = node(options.multiline ? "textarea" : "input", `edit-control ${options.className || ""}`);
+  input.value = value ?? "";
+  if (options.multiline) input.rows = options.rows || 3;
+  if (options.maxLength) input.maxLength = options.maxLength;
+  input.setAttribute("aria-label", labelText);
+  input.addEventListener("input", () => {
+    invalidateDownload();
+    options.update(input.value);
+  });
+  parent.append(input);
+  return input;
+}
+
+function invalidateDownload() {
+  const link = document.querySelector("#markdown-download");
+  if (!link) return;
+  URL.revokeObjectURL(link.href);
+  link.remove();
+}
+
+function addFindingSection(parent, title, findings, warning = false) {
+  if (!Array.isArray(findings) || findings.length === 0) return;
+  const section = node("div", "review-card");
+  section.append(node("h3", "", title));
+  const list = node("ul", "finding-list");
+  findings.forEach((finding) => {
+    const item = node("li", `finding${warning ? " warning" : ""}`, finding);
+    list.append(item);
+  });
+  section.append(list);
+  parent.append(section);
+}
+
+function makeStatementCard(index, title, evidenceIds, onRemove) {
+  const card = node("article", "statement");
+  const head = node("div", "statement-head");
+  head.append(node("span", "statement-number", `${String(index + 1).padStart(2, "0")} / ${title}`));
+  const actions = node("div", "statement-actions");
+  addEvidenceButton(actions, evidenceIds);
+  const remove = node("button", "text-button danger", "Remove");
+  remove.type = "button";
+  remove.addEventListener("click", onRemove);
+  actions.append(remove);
+  head.append(actions);
+  card.append(head);
+  return card;
+}
+
+function renderEvidenceDrawer(ids) {
+  drawerEvidence.replaceChildren();
+  const evidence = ids.map((id) => evidenceById.get(id)).filter(Boolean);
+  if (evidence.length === 0) {
+    drawerEvidence.append(node("p", "empty-state", "No supporting records were attached to this statement."));
+    return;
+  }
+  evidence.forEach((record) => {
+    const card = node("article", "evidence-card");
+    const head = node("div", "evidence-card-head");
+    head.append(node("h3", "evidence-title", record.title || "Untitled record"));
+    head.append(node("span", "evidence-id", record.id));
+    card.append(head);
+    card.append(node("p", "evidence-type", record.type || "Activity"));
+    if (record.description) card.append(node("p", "evidence-description", record.description));
+
+    const details = node("div", "evidence-details");
+    const addDetail = (label, values) => {
+      if (!Array.isArray(values) || values.length === 0) return;
+      const detail = node("div", "evidence-detail");
+      detail.append(node("strong", "", label));
+      detail.append(document.createTextNode(values.join(", ")));
+      details.append(detail);
+    };
+    addDetail("Labels", record.labels);
+    addDetail("Files", record.files);
+    if (Array.isArray(record.issues)) {
+      record.issues.forEach((issue) => {
+        const detail = node("div", "evidence-detail");
+        detail.append(node("strong", "", `Linked issue · ${issue.state || "unknown state"}`));
+        detail.append(document.createTextNode(issue.title || "Untitled issue"));
+        if (issue.body) detail.append(document.createTextNode(`\n${issue.body}`));
+        details.append(detail);
+        addDetail("Issue labels", issue.labels);
+      });
+    }
+    if (details.childElementCount > 0) card.append(details);
+    drawerEvidence.append(card);
+  });
+}
+
+function openEvidence(ids) {
+  renderEvidenceDrawer(ids);
+  drawer.classList.add("open");
+  drawer.setAttribute("aria-hidden", "false");
+  drawerBackdrop.hidden = false;
+  document.querySelector("#close-drawer").focus();
+}
+
+function closeEvidence() {
+  drawer.classList.remove("open");
+  drawer.setAttribute("aria-hidden", "true");
+  drawerBackdrop.hidden = true;
+}
+
+function renderSummary(parent) {
+  const card = node("section", "review-card");
+  card.append(node("h3", "", "Professional summary"));
+  const ids = allEvidenceIds;
+  addField(card, "Professional summary", currentOutput.professionalSummary, {
+    multiline: true,
+    rows: 4,
+    maxLength: 600,
+    className: "summary-editor",
+    update: (value) => {
+      currentOutput.professionalSummary = value.trim() ? value : null;
+    },
+  });
+  addEvidenceButton(card, ids, "View supporting context");
+  parent.append(card);
+}
+
+function renderSkills(parent) {
+  const section = node("section", "review-card");
+  section.append(node("h3", "", "Demonstrated skills"));
+  const list = node("div", "statement-list");
+  currentOutput.skills.forEach((skill, skillIndex) => {
+    const group = node("article", "statement");
+    const groupHead = node("div", "statement-head");
+    groupHead.append(node("span", "statement-number", `SKILL GROUP ${String(skillIndex + 1).padStart(2, "0")}`));
+    const groupActions = node("div", "statement-actions");
+    addEvidenceButton(groupActions, skill.evidenceIds);
+    const removeGroup = node("button", "text-button danger", "Remove group");
+    removeGroup.type = "button";
+    removeGroup.addEventListener("click", () => {
+      currentOutput.skills.splice(skillIndex, 1);
+      renderReview();
+    });
+    groupActions.append(removeGroup);
+    groupHead.append(groupActions);
+    group.append(groupHead);
+    addField(group, "Skill category", skill.category, {
+      maxLength: 60,
+      update: (value) => { skill.category = value; },
+    });
+
+    skill.items.forEach((item, itemIndex) => {
+      const itemCard = makeStatementCard(itemIndex, "SKILL", skill.evidenceIds, () => {
+        if (skill.items.length === 1) currentOutput.skills.splice(skillIndex, 1);
+        else skill.items.splice(itemIndex, 1);
+        renderReview();
+      });
+      addField(itemCard, "Skill name", item.name, {
+        maxLength: 60,
+        update: (value) => { item.name = value; },
+      });
+      addField(itemCard, "Evidence quote", item.quote, {
+        maxLength: 120,
+        className: "quote-control",
+        update: (value) => { item.quote = value; },
+      });
+      group.append(itemCard);
+    });
+    list.append(group);
+  });
+  if (currentOutput.skills.length === 0) list.append(node("p", "empty-state", "No skill statements remain."));
+  section.append(list);
+  parent.append(section);
+}
+
+function renderBullets(parent) {
+  const section = node("section", "review-card");
+  section.append(node("h3", "", "Experience statements"));
+  const list = node("div", "statement-list");
+  currentOutput.experience.bullets.forEach((bullet, index) => {
+    const card = makeStatementCard(index, "BULLET", bullet.evidenceIds, () => {
+      currentOutput.experience.bullets.splice(index, 1);
+      renderReview();
+    });
+    addField(card, "Experience statement", bullet.text, {
+      multiline: true,
+      rows: 3,
+      maxLength: 400,
+      update: (value) => { bullet.text = value; },
+    });
+    list.append(card);
+  });
+  if (currentOutput.experience.bullets.length === 0) {
+    list.append(node("p", "empty-state", "No experience statements remain."));
+  }
+  section.append(list);
+  parent.append(section);
+}
+
+function renderReview() {
+  invalidateDownload();
+  reviewContent.replaceChildren();
+  if (!currentOutput) return;
+
+  const output = currentOutput;
+  const experience = output.experience || {};
+  const meta = node("section", "review-card");
+  meta.append(node("p", "section-label", "Confirmed by you"));
+  const heading = node("p", "experience-meta");
+  const strong = node("strong", "", `${experience.role || ""} · ${experience.company || ""}`);
+  heading.append(strong);
+  heading.append(document.createTextNode(`\n${experience.startDate || ""} — ${experience.endDate || ""}`));
+  meta.append(heading);
+  reviewContent.append(meta);
+
+  if (typeof output.professionalSummary !== "undefined") renderSummary(reviewContent);
+  renderSkills(reviewContent);
+  renderBullets(reviewContent);
+  addFindingSection(reviewContent, "Gate violations in the generated draft", gateReport.violations);
+  const findings = [...new Set([...(output.warnings || []), ...gateReport.warnings])];
+  addFindingSection(reviewContent, "Review notes", findings, true);
+
+  const gate = node("div", `gate-banner${gateReport.exportAllowed ? "" : " blocked"}`);
+  gate.append(node("span", "gate-icon", gateReport.exportAllowed ? "✓" : "!"));
+  gate.append(node(
+    "span",
+    "",
+    gateReport.exportAllowed
+      ? "The original draft passed the deterministic gate. Validate again after any edits before downloading."
+      : "This draft is not exportable yet. Edit or remove unsupported statements, then ask the server to validate it again.",
+  ));
+  reviewContent.append(gate);
+
+  const exportRow = node("div", "export-row");
+  exportRow.append(node("p", "export-note", "Every edit is checked again on the server against the original activity file. Evidence IDs, repository names and URLs are not included in the Markdown."));
+  const exportButton = node("button", "button button-primary", "Validate edits for export");
+  exportButton.type = "button";
+  exportButton.addEventListener("click", exportMarkdown);
+  exportRow.append(exportButton);
+  reviewContent.append(exportRow);
+}
+
+function renderResult(result, jobId) {
+  activeJobId = jobId;
+  evidenceById = new Map((result.evidence || []).map((record) => [record.id, record]));
+  allEvidenceIds = [...evidenceById.keys()];
+  jobStatus.textContent = result.status || "Ready";
+  jobStatus.dataset.state = result.status === "ok" ? "SUCCEEDED" : result.status;
+  reviewSection.hidden = false;
+
+  if (!result.output) {
+    currentOutput = null;
+    gateReport = { violations: result.violations || [], warnings: result.warnings || [], exportAllowed: false };
+    reviewContent.replaceChildren(node("p", "empty-state", "No draft was produced. Check the job status and try again with sufficient evidence."));
+    return;
+  }
+  currentOutput = JSON.parse(JSON.stringify(result.output));
+  gateReport = {
+    violations: result.violations || [],
+    warnings: result.warnings || [],
+    exportAllowed: Boolean(result.exportAllowed),
+  };
+  renderReview();
+}
+
+function setJobStatus(status) {
+  jobStatus.textContent = status.replaceAll("_", " ");
+  jobStatus.dataset.state = status;
+}
+
+async function pollJob(jobId) {
+  const deadline = Date.now() + 15 * 60 * 1000;
+  while (Date.now() < deadline) {
+    const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+    setJobStatus(job.status || "PROCESSING");
+    if (TERMINAL_STATUSES.has(job.status)) {
+      if (!job.resultUrl) {
+        const message = job.error
+          ? `The job finished without a result (${job.error}).`
+          : `The job finished with status ${job.status.replaceAll("_", " ").toLowerCase()}.`;
+        setStatus(message, job.status === "SUCCEEDED" ? "success" : "error");
+        reviewSection.hidden = false;
+        reviewContent.replaceChildren(node("p", "empty-state", message));
+        return;
+      }
+      const result = await responseJson(await fetch(job.resultUrl));
+      renderResult(result, jobId);
+      setStatus("The activity is ready. Review each statement and open its evidence drawer before export.", "success");
+      return;
+    }
+    setStatus(`Processing activity · ${job.status.replaceAll("_", " ").toLowerCase()}. This may take a few minutes.`);
+    await new Promise((resolve) => window.setTimeout(resolve, 2500));
+  }
+  throw new Error("The job is still running. You can wait and refresh the status, or try again later.");
+}
+
+async function submitJob(event) {
+  event.preventDefault();
+  const submitButton = form.querySelector('button[type="submit"]');
+  const file = form.elements.activity.files[0];
+  if (!file) {
+    setStatus("Choose an activity JSON file before generating a review.", "error");
+    return;
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    setStatus("The activity file exceeds the 5 MB upload limit.", "error");
+    return;
+  }
+
+  submitButton.disabled = true;
+  reviewSection.hidden = true;
+  currentOutput = null;
+  hideStatus();
+  try {
+    const formData = new FormData(form);
+    const payload = {
+      company: formData.get("company"),
+      role: formData.get("role"),
+      start: formData.get("start"),
+      end: presentCheckbox.checked ? "Present" : formData.get("end"),
+      strategy: formData.get("strategy"),
+    };
+    const vacancy = String(formData.get("vacancy") || "").trim();
+    if (vacancy) payload.vacancy = vacancy;
+
+    setStatus("Creating a private job and preparing the upload.", "busy");
+    const created = await api("/api/jobs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    const upload = new FormData();
+    Object.entries(created.upload.fields).forEach(([key, value]) => upload.append(key, value));
+    upload.append("file", file);
+
+    setStatus("Uploading activity to the private S3 bucket.", "busy");
+    const uploadResponse = await fetch(created.upload.url, { method: "POST", body: upload });
+    if (!uploadResponse.ok) throw new Error(`Activity upload failed (${uploadResponse.status}).`);
+    setJobStatus("WAITING FOR PROCESSOR");
+    reviewSection.hidden = false;
+    reviewContent.replaceChildren(node("p", "empty-state", "The private processor is starting. Status will update here."));
+    await pollJob(created.jobId);
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "The request could not be completed.", "error");
+  } finally {
+    submitButton.disabled = false;
+  }
+}
+
+async function exportMarkdown() {
+  const button = reviewContent.querySelector(".export-row button");
+  if (!activeJobId || !currentOutput || !button) return;
+  button.disabled = true;
+  hideStatus();
+  try {
+    const result = await api(`/api/jobs/${encodeURIComponent(activeJobId)}/export`, {
+      method: "POST",
+      body: JSON.stringify({ output: currentOutput }),
+    }, true);
+    gateReport = {
+      violations: result.violations || [],
+      warnings: result.warnings || [],
+      exportAllowed: Boolean(result.exportAllowed),
+    };
+    renderReview();
+    if (!result.exportAllowed || typeof result.markdown !== "string") {
+      setStatus("Export blocked. Review the gate findings and update the draft before trying again.", "error");
+      return;
+    }
+    const blob = new Blob([result.markdown], { type: "text/markdown;charset=utf-8" });
+    const link = node("a", "button button-secondary", "Download Markdown");
+    link.id = "markdown-download";
+    link.href = URL.createObjectURL(blob);
+    link.download = `resume-evidence-${activeJobId.slice(0, 8)}.md`;
+    link.addEventListener("click", () => {
+      const url = link.href;
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }, { once: true });
+    reviewContent.querySelector(".export-row").append(link);
+    setStatus("The server-side evidence gate passed. Use the download button to save the Markdown.", "success");
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "The draft could not be validated.", "error");
+  } finally {
+    const currentButton = reviewContent.querySelector(".export-row button");
+    if (currentButton) currentButton.disabled = false;
+  }
+}
+
+form.addEventListener("submit", submitJob);
+presentCheckbox.addEventListener("change", () => {
+  endInput.disabled = presentCheckbox.checked;
+  endInput.required = !presentCheckbox.checked;
+});
+document.querySelector("#close-drawer").addEventListener("click", closeEvidence);
+drawerBackdrop.addEventListener("click", closeEvidence);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeEvidence();
+});
