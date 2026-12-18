@@ -18,7 +18,7 @@ activity files (one per repository) -> validate -> filter by confirmed period
      every commit with its pull request
   -> verification (only when something was flagged): a second call sees just the flagged records and
      keeps a flag only if it confirms it; records it clears are grouped and returned to the evidence
-  -> model (single call | analyst, skills + relevance, writer, reviewer)
+  -> model (single call | theme analyst, skills + relevance, writer, reviewer)
   -> assemble (employer, role and dates come from the user, not the model)
   -> deterministic gate -> Markdown export
 ```
@@ -33,7 +33,7 @@ the cited evidence (or supplied by the user); commit, PR or repository counts; h
 evidence IDs in text (in bullets, the summary, and skill categories, names and quotes); leadership verbs the evidence
 does not state; skills whose quote does not appear in the eligible evidence (every skill carries a literal quote and
 code checks it is really there; a quote found only in other records than the cited ones warns); dash connectors,
-cliches, bullets over 230 characters and lead verbs used more than twice. It also warns when a bullet cites an
+cliches, bullets over 340 characters (three lines) and lead verbs used more than twice. It also warns when a bullet cites an
 initiative's commits but not its pull request (`anchor-not-cited`), since the evidence drawer would then show scaffold
 commits under a claim that the pull request describes. Both architectures get one repair or
 revision call, then the result is `violations` and cannot be exported. Replies from the triage and from intermediate
@@ -127,10 +127,22 @@ any other record text. Issues linked from another repository are not followed.
 (`MAX_TRIAGE_RECORDS`), run in parallel. Pull requests are packed whole with their commits, largest first, so the
 count stays near the minimum; a period that needs more is refused with the real number of calls and a message to
 narrow the period or the repositories, never cut silently. A group shows the writing steps only its first 12 records
-(all stay citable) and the context says so. Each exporter cut (descriptions at 1,500 characters, files per record,
-issues per pull request, listings at gh's 1,000 limit) is reported in the manifest.
+(all stay citable) and the context says so. Each exporter cut (descriptions at 5,000 characters, linked issues per pull
+request, listings at gh's 1,000 limit) is reported in the manifest. Commit and pull request descriptions are kept whole
+up to the upload schema's 5,000 characters; file lists and comments are not collected.
 
-Write a scenario JSON (`company`, `role`, `start`, `end`, optional `vacancy`, `user_figures`) next to it; see `samples/`.
+Write a scenario JSON (`company`, `role`, `start`, `end`, optional `vacancy`, `user_figures`, `focus`, `max_bullets`,
+`max_triage_batches`) next to it; see `samples/`. `max_bullets` is a ceiling, not a target (unset: about one per month of
+the period, between 4 and 12): one bullet per distinct accomplishment, nothing merged only to fit, and you choose. `focus` is your own statement of what the product is and which
+emphasis the resume should have; it guides which themes are chosen and ordered and what kind of system each bullet
+names, and never supplies a fact, figure or skill. `max_triage_batches` (default 8) raises the cost guard knowingly.
+
+**From commits to bullets.** After the triage groups the records, the analyst (in `single`, the same work inside the one
+call) turns up to 24 groups into at most `max_bullets` *themes*: one accomplishment each, with what kind of system it
+concerns, its stage (design, build, evaluate, deploy, operate), what was decided or replaced and the stated result,
+plus a thesis and the lifecycle stages with no evidence. The writer writes one bullet per theme, so a story and not a
+list of pull requests. The writing steps see a pull request description up to 1,500 characters (the triage sees 600).
+The workflow reviewer may be another model (`--reviewer-model-id`), so a model does not review its own text.
 
 ## Samples and scenarios
 
@@ -146,6 +158,9 @@ Write a scenario JSON (`company`, `role`, `start`, `end`, optional `vacancy`, `u
 | d8 duplicate evidence | PR and commits repeating one change |
 | d9 insufficient evidence | Must be refused without a generation call |
 | d10 instruction topics | Commits about rules and instructions for assistants must pass; one real injection must be flagged |
+| long-history (`samples/long-history/`) | About 580 synthetic records shaped like a real export; outside the matrix, regenerate with `scripts\make_long_history_sample.py` |
+
+The step-by-step journey from export to CV is in [docs/end-to-end.md](docs/end-to-end.md).
 
 The validator cannot detect semantic embellishment (for example "persist agent state" added to a commit that only
 adds a table), or a skill whose quote exists in the evidence but does not actually show that skill. Live runs showed
@@ -161,7 +176,17 @@ embellishment happens; only a stronger reviewer or human scoring measures it.
   the gate still checks every output figure, count and identifier, but this is a weaker guarantee than the regex
   filter it replaces. The saved triage (IDs only) lets any run be replayed offline.
 - Skills carry a literal evidence quote instead of being matched against a vocabulary, so any name a model gives a
-  skill is judged by whether its proof exists.
+  skill is judged by whether its proof exists. A skill whose quote is not in the evidence blocks the first draft and
+  triggers the repair; if it is still unproven in the final output it is left out with a warning, not exported. Cited
+  IDs that do not exist are likewise removed from the final output when a valid one remains (`prunedFinal` in
+  `result.json` lists both). First-pass metrics are computed before this, but final `ok` rates since prompt v12 are not
+  comparable with the v7 reference, where those cases ended as `violations`.
+- Bullets, summary and skill names are written for a reader who has not seen the repository (prompt v8, borrowed from
+  the "universal vocabulary" check of `cv-architect`). The gate blocks, as `code-identifier`, text that has the shape of
+  code: a file name, `snake_case`, a multi-word `camelCase` word, a `PascalCase` word of four or more parts, or backticks.
+  (Shorter PascalCase names such as `AzureDevOps` are left alone and are judged by the prompt and the reviewer.) It names the offending
+  word so the repair can replace it. Evidence quotes may still be identifiers. Header or tool names written as plain
+  words (for example `Idempotency-Key`) are left to the prompt and the reviewer.
 - The vacancy and evidence travel inside a per-run nonce envelope.
 - Repository names never reach a prompt.
 - The upload contract requires a title and date, not a description: a commit message is often only a title.
