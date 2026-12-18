@@ -51,6 +51,17 @@ def test_post_hoc_review_covers_every_finished_output_of_both_strategies(tmp_pat
     assert all(d["failed"] == 0 for d in review["summary"].values()) and generated["single"] == 9
 
 
+def test_long_history_sample_runs_in_batches_without_joining_the_matrix(tmp_path):
+    folder = SAMPLES / "long-history"
+    # the simulator's wording may trip the gate (repeated lead verb); what matters here is the batched run
+    assert main(["generate", "--activity", str(folder / "long-history.activity.json"),
+                 "--scenario", str(folder / "long-history.scenario.json"), "--strategy", "single",
+                 "--out", str(tmp_path)]) in (0, 2)
+    saved = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert saved["metrics"]["invocations"] > 3 and saved["error"] is None
+    assert "long-history" not in {r["scenario"] for r in run("faithful")["records"]}
+
+
 def test_expect_flagged_fails_when_triage_flags_the_wrong_records():
     from evidence_grounded_resume_generator.evaluation.matrix import check_expectations
     from evidence_grounded_resume_generator.evidence.triage import Triage
