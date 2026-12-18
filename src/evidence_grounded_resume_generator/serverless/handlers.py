@@ -1,0 +1,311 @@
+"""AWS Lambda entry points for the private job API and asynchronous S3 processor."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import os
+import re
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import unquote_plus
+
+import boto3
+from botocore.exceptions import ClientError
+
+from ..evidence.activity import InputError, MAX_BYTES
+from ..models.bedrock import BedrockProvider
+from .jobs import (
+    JOB_TTL_SECONDS,
+    JobRequestError,
+    job_item,
+    parse_job_request,
+    run_job,
+    validate_edited_output,
+)
+
+MAX_JOB_BODY_BYTES = 16 * 1024
+MAX_EXPORT_BODY_BYTES = 64 * 1024
+MAX_RESULT_BYTES = 2 * 1024 * 1024
+PRESIGNED_POST_SECONDS = 300
+PRESIGNED_GET_SECONDS = 60
+MAX_PROCESSING_ATTEMPTS = 3
+RESULT_PREFIX = "results"
+UPLOAD_KEY = re.compile(r"^uploads/([0-9a-f]{32})/activity\.json$")
+
+
+def _table() -> Any:
+    return boto3.resource("dynamodb").Table(os.environ["JOBS_TABLE_NAME"])
+
+
+def _s3_client() -> Any:
+    return boto3.client("s3")
+
+
+def _response(status: int, payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "statusCode": status,
+        "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+        "body": json.dumps(payload),
+    }
+
+
+def _request_body(event: dict[str, Any], max_bytes: int = MAX_JOB_BODY_BYTES) -> Any:
+    body = event.get("body")
+    if not isinstance(body, str):
+        raise JobRequestError("invalid_request")
+    try:
+        raw = base64.b64decode(body, validate=True) if event.get("isBase64Encoded") else body.encode("utf-8")
+    except (binascii.Error, ValueError) as error:
+        raise JobRequestError("invalid_json") from error
+    if len(raw) > max_bytes:
+        raise JobRequestError("request_too_large")
+    try:
+        payload = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise JobRequestError("invalid_json") from error
+    return payload
+
+
+def _create_job(event: dict[str, Any]) -> dict[str, Any]:
+    request = parse_job_request(_request_body(event))
+    job_id = uuid.uuid4().hex
+    bucket = os.environ["UPLOAD_BUCKET"]
+    key = f"uploads/{job_id}/activity.json"
+    client = _s3_client()
+    upload = client.generate_presigned_post(
+        Bucket=bucket,
+        Key=key,
+        Fields={"Content-Type": "application/json"},
+        Conditions=[
+            {"Content-Type": "application/json"},
+            ["content-length-range", 1, MAX_BYTES],
+        ],
+        ExpiresIn=PRESIGNED_POST_SECONDS,
+    )
+    now = datetime.now(timezone.utc)
+    _table().put_item(Item=job_item(
+        job_id, request, now.isoformat(), int(now.timestamp()) + JOB_TTL_SECONDS))
+    return _response(201, {
+        "jobId": job_id,
+        "status": "WAITING_FOR_UPLOAD",
+        "upload": upload,
+    })
+
+
+def _get_job(event: dict[str, Any]) -> dict[str, Any]:
+    job_id = (event.get("pathParameters") or {}).get("jobId", "")
+    if not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        return _response(404, {"error": "job_not_found"})
+    item = _table().get_item(Key={"jobId": job_id}).get("Item")
+    if not item:
+        return _response(404, {"error": "job_not_found"})
+    payload: dict[str, Any] = {
+        "jobId": job_id,
+        "status": item["status"],
+        "createdAt": item["createdAt"],
+    }
+    if item.get("errorCode"):
+        payload["error"] = item["errorCode"]
+    if item.get("resultKey") == f"{RESULT_PREFIX}/{job_id}.json":
+        payload["resultUrl"] = _s3_client().generate_presigned_url(
+            "get_object",
+            Params={"Bucket": os.environ["UPLOAD_BUCKET"], "Key": item["resultKey"]},
+            ExpiresIn=PRESIGNED_GET_SECONDS,
+        )
+    return _response(200, payload)
+
+
+def _export_job(event: dict[str, Any]) -> dict[str, Any]:
+    job_id = (event.get("pathParameters") or {}).get("jobId", "")
+    if not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        return _response(404, {"error": "job_not_found"})
+    payload = _request_body(event, MAX_EXPORT_BODY_BYTES)
+    if not isinstance(payload, dict) or set(payload) != {"output"}:
+        return _response(400, {"error": "invalid_request"})
+
+    table = _table()
+    item = table.get_item(Key={"jobId": job_id}).get("Item")
+    if not item:
+        return _response(404, {"error": "job_not_found"})
+    result_key = f"{RESULT_PREFIX}/{job_id}.json"
+    if item.get("resultKey") != result_key:
+        return _response(409, {"error": "job_not_ready"})
+
+    bucket = os.environ["UPLOAD_BUCKET"]
+    client = _s3_client()
+    result_body = client.get_object(Bucket=bucket, Key=result_key)["Body"].read(MAX_RESULT_BYTES + 1)
+    if len(result_body) > MAX_RESULT_BYTES:
+        return _response(500, {"error": "stored_result_too_large"})
+    result = json.loads(result_body)
+    activity_key = f"uploads/{job_id}/activity.json"
+    activity = client.get_object(Bucket=bucket, Key=activity_key)["Body"].read(MAX_BYTES + 1)
+    if len(activity) > MAX_BYTES:
+        return _response(422, {"error": "invalid_activity"})
+
+    request = parse_job_request({
+        "company": item["company"],
+        "role": item["role"],
+        "start": item["start"],
+        "end": item["end"],
+        "strategy": item["strategy"],
+        **({"vacancy": item["vacancy"]} if item.get("vacancy") else {}),
+    })
+    triage = result.get("triage")
+    if triage is not None and not isinstance(triage, dict):
+        raise ValueError("stored triage must be an object")
+    validation = validate_edited_output(activity, request, triage, payload["output"], job_id)
+    return _response(200 if validation["exportAllowed"] else 422, validation)
+
+
+def api_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    """Dispatch only the job routes; API Gateway enforces AWS_IAM authorization."""
+    method = event.get("httpMethod")
+    resource = event.get("resource") or event.get("path", "")
+    try:
+        if method == "POST" and resource.rstrip("/") == "/jobs":
+            return _create_job(event)
+        if method == "GET" and resource == "/jobs/{jobId}":
+            return _get_job(event)
+        if method == "POST" and resource == "/jobs/{jobId}/export":
+            return _export_job(event)
+        return _response(404, {"error": "route_not_found"})
+    except JobRequestError as error:
+        status = 413 if error.code == "request_too_large" else 400
+        return _response(status, {"error": error.code})
+
+
+def _set_job_status(job_id: str, status: str, *, error_code: str | None = None,
+                    result_key: str | None = None) -> None:
+    names = {"#status": "status"}
+    values: dict[str, Any] = {":status": status, ":finished": datetime.now(timezone.utc).isoformat()}
+    expression = "SET #status = :status, finishedAt = :finished"
+    if error_code:
+        values[":error"] = error_code
+        expression += ", errorCode = :error"
+    if result_key:
+        values[":result"] = result_key
+        expression += ", resultKey = :result"
+    _table().update_item(
+        Key={"jobId": job_id},
+        UpdateExpression=expression,
+        ExpressionAttributeNames=names,
+        ExpressionAttributeValues=values,
+    )
+
+
+def _process_claimed_upload(job_id: str) -> None:
+    table = _table()
+    bucket = os.environ["UPLOAD_BUCKET"]
+    key = f"uploads/{job_id}/activity.json"
+    body = _s3_client().get_object(Bucket=bucket, Key=key)["Body"].read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        _set_job_status(job_id, "REJECTED", error_code="activity_too_large")
+        return
+    item = table.get_item(Key={"jobId": job_id}).get("Item")
+    if not item:
+        _set_job_status(job_id, "FAILED", error_code="job_not_found")
+        return
+    try:
+        request = parse_job_request({
+            "company": item["company"],
+            "role": item["role"],
+            "start": item["start"],
+            "end": item["end"],
+            "strategy": item["strategy"],
+            **({"vacancy": item["vacancy"]} if item.get("vacancy") else {}),
+        })
+        result = run_job(body, request, BedrockProvider(
+            os.environ["BEDROCK_MODEL_ID"], region=os.environ.get("AWS_REGION", "us-east-1"),
+            extra_fields=json.loads(os.environ.get("BEDROCK_EXTRA_FIELDS", "{}"))), job_id)
+    except InputError:
+        _set_job_status(job_id, "REJECTED", error_code="invalid_activity")
+        return
+
+    result_key = f"{RESULT_PREFIX}/{job_id}.json"
+    _s3_client().put_object(
+        Bucket=bucket,
+        Key=result_key,
+        Body=json.dumps(result).encode("utf-8"),
+        ContentType="application/json",
+        CacheControl="private, no-store",
+        ServerSideEncryption="AES256",
+    )
+    status = {
+        "ok": "SUCCEEDED",
+        "insufficient_evidence": "INSUFFICIENT_EVIDENCE",
+        "violations": "REJECTED",
+        "error": "FAILED",
+    }[result["status"]]
+    error_code = "generation_error" if status == "FAILED" else None
+    _set_job_status(job_id, status, error_code=error_code, result_key=result_key)
+
+
+def _release_for_retry(job_id: str, attempt: int) -> None:
+    _table().update_item(
+        Key={"jobId": job_id},
+        UpdateExpression="SET #status = :retrying",
+        ConditionExpression="#status = :processing AND #attempts = :attempt",
+        ExpressionAttributeNames={"#status": "status", "#attempts": "attemptCount"},
+        ExpressionAttributeValues={
+            ":retrying": "RETRYING",
+            ":processing": "PROCESSING",
+            ":attempt": attempt,
+        },
+    )
+
+
+def _process_record(record: dict[str, Any]) -> None:
+    job_id_match = UPLOAD_KEY.fullmatch(unquote_plus(record["s3"]["object"]["key"]))
+    if not job_id_match:
+        raise ValueError("unexpected S3 upload key")
+    job_id = job_id_match.group(1)
+    try:
+        claim = _table().update_item(
+            Key={"jobId": job_id},
+            UpdateExpression=(
+                "SET #status = :processing, startedAt = :started, "
+                "#attempts = if_not_exists(#attempts, :zero) + :one"
+            ),
+            ConditionExpression=(
+                "(#status = :waiting OR #status = :retrying) "
+                "AND (attribute_not_exists(#attempts) OR #attempts < :max_attempts)"
+            ),
+            ExpressionAttributeNames={"#status": "status", "#attempts": "attemptCount"},
+            ExpressionAttributeValues={
+                ":processing": "PROCESSING",
+                ":waiting": "WAITING_FOR_UPLOAD",
+                ":retrying": "RETRYING",
+                ":zero": 0,
+                ":one": 1,
+                ":max_attempts": MAX_PROCESSING_ATTEMPTS,
+                ":started": datetime.now(timezone.utc).isoformat(),
+            },
+            ReturnValues="ALL_NEW",
+        )
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            return
+        raise
+
+    attempt = int(claim["Attributes"]["attemptCount"])
+    try:
+        _process_claimed_upload(job_id)
+    except Exception:
+        if attempt >= MAX_PROCESSING_ATTEMPTS:
+            _set_job_status(job_id, "FAILED", error_code="processing_failed")
+        else:
+            _release_for_retry(job_id, attempt)
+        raise
+
+
+def process_upload_handler(event: dict[str, Any], context: Any) -> dict[str, int]:
+    """Process S3 object-created events; no upload, evidence or model text is logged."""
+    records = event.get("Records")
+    if not isinstance(records, list):
+        raise ValueError("S3 event must contain a Records list")
+    for record in records:
+        _process_record(record)
+    return {"processed": len(records)}
