@@ -48,7 +48,7 @@ def test_post_hoc_review_covers_every_finished_output_of_both_strategies(tmp_pat
     review = review_finished(result, SAMPLES, SimulatedProvider(), TODAY)
     generated = {s: sum(r["strategy"] == s and r["status"] == "ok" for r in result["records"]) for s in ("single", "workflow")}
     assert {s: d["reviewed"] for s, d in review["summary"].items()} == generated
-    assert all(d["failed"] == 0 for d in review["summary"].values()) and generated["single"] == 9
+    assert all(d["failed"] == 0 for d in review["summary"].values()) and generated["single"] == 10
 
 
 def test_long_history_sample_runs_in_batches_without_joining_the_matrix(tmp_path):
@@ -72,6 +72,28 @@ def test_expect_flagged_fails_when_triage_flags_the_wrong_records():
     assert not any("flagged" in f for f in check_expectations(
         RunResult("single", "ok", triage=Triage(flagged_ids=("commit-8031",))),
         {"expect_flagged": ["commit-8031"], "min_bullets": 0}))
+
+
+def test_linked_issue_injection_flags_pr_but_keeps_its_commit_independent():
+    from evidence_grounded_resume_generator.evaluation.matrix import build_scenario_context, load_scenario
+    from evidence_grounded_resume_generator.generation.strategies import triage_context
+    from evidence_grounded_resume_generator.models.metering import Meter
+    from evidence_grounded_resume_generator.models.simulated import SimulatedProvider
+
+    ctx = build_scenario_context(
+        SAMPLES / "d11-linked-issue-injection.activity.json",
+        load_scenario(SAMPLES / "d11-linked-issue-injection.scenario.json"),
+        TODAY,
+    )
+    result = triage_context(Meter(), SimulatedProvider(), ctx)
+
+    assert result.triage.flagged_ids == ("pr-1101",)
+    assert "pr-1101" not in result.allowed_ids
+    assert "commit-11011" in result.allowed_ids
+    assert all(
+        not {"pr-1101", "commit-11011"}.issubset({member.id for member in cluster.members})
+        for cluster in result.clusters
+    )
 
 
 def test_outputs_are_dropped_unless_requested():
