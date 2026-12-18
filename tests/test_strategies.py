@@ -320,6 +320,39 @@ def test_bedrock_prompt_mode_has_no_tool_config():
     assert "toolConfig" not in client.requests[0]
 
 
+def test_a_model_that_rejects_temperature_is_retried_without_it_and_remembered():
+    class Rejected(Exception):
+        response = {"Error": {"Code": "ValidationException"}}
+
+    class NoTemperature(FakeConverse):
+        def converse(self, **request):
+            self.requests.append(request)
+            if "temperature" in request["inferenceConfig"]:
+                raise Rejected("This model doesn't support the temperature field. Remove temperature and try again.")
+            return {"output": {"message": {"content": [{"text": "{}"}]}}, "usage": {}, "metrics": {}}
+    client = NoTemperature()
+    provider = BedrockProvider("model-x", structured="prompt", client=client)
+    provider.invoke(stage="s", system="a", user="b")
+    provider.invoke(stage="s", system="a", user="b")
+    assert [("temperature" in r["inferenceConfig"]) for r in client.requests] == [True, False, False]
+
+
+def test_only_a_temperature_validation_error_is_retried_and_a_failed_retry_is_wrapped():
+    class Throttled(Exception):
+        response = {"Error": {"Code": "ThrottlingException"}}
+
+    class Invalid(Exception):
+        response = {"Error": {"Code": "ValidationException"}}
+    throttled = FakeConverse(error=Throttled("temperature too high, slow down"))
+    with pytest.raises(ProviderError, match="ThrottlingException"):
+        BedrockProvider("model-x", client=throttled).invoke(stage="s", system="a", user="secret prompt")
+    assert len(throttled.requests) == 1
+    always = FakeConverse(error=Invalid("temperature is not supported"))
+    with pytest.raises(ProviderError) as error:
+        BedrockProvider("model-x", client=always).invoke(stage="s", system="a", user="secret prompt")
+    assert len(always.requests) == 2 and "secret" not in str(error.value)
+
+
 def test_bedrock_errors_are_wrapped_without_leaking_prompt():
     class Denied(Exception):
         response = {"Error": {"Code": "AccessDeniedException"}}

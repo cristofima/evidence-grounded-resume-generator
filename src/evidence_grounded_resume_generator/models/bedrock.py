@@ -36,6 +36,7 @@ class BedrockProvider:
             structured = default_structured_mode(model_id)
         self.model_id, self.region, self.structured = model_id, region, structured
         self.effort, self.extra_fields = effort, extra_fields
+        self._send_temperature = True
         if client is None:
             import boto3
             from botocore.config import Config
@@ -49,8 +50,10 @@ class BedrockProvider:
         request: dict[str, Any] = {
             "modelId": self.model_id,
             "system": [{"text": system}],
-            "inferenceConfig": {"maxTokens": max_tokens, "temperature": temperature},
+            "inferenceConfig": {"maxTokens": max_tokens},
         }
+        if self._send_temperature:
+            request["inferenceConfig"]["temperature"] = temperature
         output_config: dict[str, Any] = {}
         if self.effort:
             output_config["effort"] = self.effort
@@ -74,7 +77,17 @@ class BedrockProvider:
 
         started = time.perf_counter()
         try:
-            response = self._client.converse(**request)
+            try:
+                response = self._client.converse(**request)
+            except Exception as error:
+                # Some models (Amazon Ergo) reject the temperature field; retry once without it and remember.
+                code = getattr(error, "response", {}).get("Error", {}).get("Code", "")
+                if code == "ValidationException" and "temperature" in str(error).lower() and self._send_temperature:
+                    self._send_temperature = False
+                    request["inferenceConfig"] = {"maxTokens": max_tokens}
+                    response = self._client.converse(**request)
+                else:
+                    raise
         except Exception as error:  # botocore ClientError and friends; never log the prompt
             code = getattr(error, "response", {}).get("Error", {}).get("Code", type(error).__name__)
             raise ProviderError(f"Bedrock call failed in stage '{stage}': {code}") from error
