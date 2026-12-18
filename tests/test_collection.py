@@ -7,8 +7,8 @@ from evidence_grounded_resume_generator.collection.git import CollectionError, f
 from evidence_grounded_resume_generator.evidence.activity import load_activity_paths
 
 
-def commit(sha, subject, body="", files=("src/a.py",), date="2026-03-01T10:00:00+00:00"):
-    return {"sha": sha * 40, "date": date, "subject": subject, "body": body, "files": list(files)}
+def commit(sha, subject, body="", date="2026-03-01T10:00:00+00:00"):
+    return {"sha": sha * 40, "date": date, "subject": subject, "body": body}
 
 
 class FakeShell:
@@ -37,8 +37,7 @@ class FakeShell:
             if not repo.get("slug"):
                 raise CollectionError("no remote")
             return f"https://github.com/{repo['slug']}.git\n"
-        return "".join(f"\x1e{c['sha']}\x1f{c['date']}\x1f{c['subject']}\x1f{c['body']}\x1d\n"
-                       + "\n".join(c["files"]) + "\n" for c in repo["commits"])
+        return "".join(f"\x1e{c['sha']}\x1f{c['date']}\x1f{c['subject']}\x1f{c['body']}\x1d\n" for c in repo["commits"])
 
     def gh(self, args):
         if args[1] == "auth":
@@ -50,8 +49,7 @@ class FakeShell:
             return json.dumps(repo["prs"] if "--author" in args else repo.get("others", repo["prs"]))
         if args[1:3] == ["pr", "view"]:
             detail = repo["details"][int(args[3])]
-            return json.dumps({"files": [{"path": p} for p in detail["files"]],
-                               "commits": [{"oid": s * 40} for s in detail["shas"]]})
+            return json.dumps({"commits": [{"oid": s * 40} for s in detail["shas"]]})
         if args[1:3] == ["issue", "list"]:
             return json.dumps(repo["issues"])
         number = int(args[3])
@@ -80,7 +78,7 @@ def api_repo(**extra):
                         commit("c", "Loose tweak to config")],
             "prs": [pr(10, "Add retry handling", "Closes #5. Related to #6 and #999", closing=[ref(5), ref(7, name="other")]),
                     pr(11, "Tune worker pool")],
-            "details": {10: {"files": ["src/retry.py"], "shas": ["a"]}, 11: {"files": ["src/pool.py"], "shas": []}},
+            "details": {10: {"shas": ["a"]}, 11: {"shas": []}},
             "issues": [issue(5, "Retries are lost", labels=["bug"], body="x" * 400), issue(6, "Queue is slow", "OPEN")]}
     return {**base, **extra}
 
@@ -120,6 +118,27 @@ def test_commits_prs_and_issues_are_linked_and_the_file_is_a_valid_upload(tmp_pa
     report = manifest["repositories"][0]
     assert (report["commits"], report["pullRequests"], report["linkedIssues"]) == (3, 2, 2)
     assert any("another repository" in w for w in report["warnings"])
+
+
+def test_full_descriptions_are_kept_and_no_file_lists_are_exported(tmp_path):
+    make_repos(tmp_path / "work", "api")
+    repo = api_repo(commits=[commit("a", "Add retry queue", body="b" * 4000)], prs=[pr(10, "Add retry", "p" * 4000)],
+                    details={10: {"shas": ["a"]}})
+    shell = FakeShell({"api": repo})
+    code, out = export(tmp_path, shell)
+    found = records(out)
+    assert code == 0 and len(found["commit-repo-a-" + "a" * 7]["description"]) == 4000
+    assert len(found["pr-repo-a-10"]["description"]) == 4000
+    assert all("files" not in r for r in found.values())
+
+
+def test_a_commit_message_over_the_schema_limit_is_cut_and_reported(tmp_path):
+    make_repos(tmp_path / "work", "api")
+    repo = api_repo(commits=[commit("a", "Add retry queue", body="b" * 5001)], prs=[], details={})
+    code, out = export(tmp_path, FakeShell({"api": repo}))
+    report = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["repositories"][0]
+    assert code == 0 and len(records(out)["commit-repo-a-" + "a" * 7]["description"]) == 5000
+    assert any("1 commit message(s) cut at 5000" in w for w in report["warnings"])
 
 
 def test_a_mention_of_a_pull_request_is_not_embedded_as_an_issue_and_does_not_break_the_export(tmp_path):

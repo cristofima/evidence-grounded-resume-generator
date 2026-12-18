@@ -22,9 +22,8 @@ from .git import (CollectionError, Commit, Runner, configured_email, find_repos,
                   run_command)
 from .github import GitHub
 
-COMMIT_TEXT_CHARS = 1000
-PR_TEXT_CHARS = 1500
-MAX_FILES = 100
+COMMIT_TEXT_CHARS = 5000  # the upload schema's limit for a description
+PR_TEXT_CHARS = 5000
 MAX_ISSUES_PER_PR = 5
 ISSUE_BODY_CHARS = 300
 MAX_ISSUE_LOOKUPS = 20  # issues a pull request mentions that are missing from the repository's issue listing
@@ -164,8 +163,8 @@ def _pr_details(gh: GitHub, slug: str, numbers: list[int], cache: PrCache, repor
             else:
                 cache.details[str(number)] = detail
     if failed:
-        report.warnings.append(f"{failed} pull request(s) had no files or commits (gh failed); rerun to retry them")
-    return {n: cache.details.get(str(n), {"files": [], "shas": []}) for n in numbers}
+        report.warnings.append(f"{failed} pull request(s) had no commit list (gh failed); rerun to retry them")
+    return {n: cache.details.get(str(n), {"shas": []}) for n in numbers}
 
 
 def _resolve_issues(gh: GitHub, slug: str, wanted: set[int], report: RepoReport) -> dict[int, dict[str, Any]]:
@@ -192,9 +191,12 @@ def export_repo(run: Runner, gh: GitHub | None, repo: Path, slug: str | None, al
     records: list[dict[str, Any]] = [{
         "id": ids[c.sha], "type": "commit", "provider": "git", "repository": alias,
         "title": c.subject[:300] or "(empty commit message)", "description": c.body[:COMMIT_TEXT_CHARS],
-        "date": c.date, "files": list(c.files[:MAX_FILES])} for c in commits]
+        "date": c.date} for c in commits]
     by_sha = {c.sha: record for c, record in zip(commits, records)}
     report.commits = len(commits)
+    long_commits = sum(len(c.body) > COMMIT_TEXT_CHARS for c in commits)
+    if long_commits:
+        report.warnings.append(f"{long_commits} commit message(s) cut at {COMMIT_TEXT_CHARS} characters")
 
     if options.with_github and gh is not None and slug is None:
         report.warnings.append("no GitHub origin remote: pull requests and issues were skipped")
@@ -261,8 +263,7 @@ def _pr_records(prs: list[dict[str, Any]], details: dict[int, dict[str, Any]], b
         record: dict[str, Any] = {
             "id": pr_ids[pr["number"]], "type": "pull_request", "provider": "github", "repository": alias,
             "title": pr["title"].strip()[:300], "description": (pr.get("body") or "").strip()[:PR_TEXT_CHARS],
-            "date": pr["mergedAt"][:10], "labels": [label["name"] for label in pr.get("labels", [])][:30],
-            "files": details[pr["number"]]["files"][:MAX_FILES]}
+            "date": pr["mergedAt"][:10], "labels": [label["name"] for label in pr.get("labels", [])][:30]}
         if embedded:
             record["issues"] = embedded[:MAX_ISSUES_PER_PR]
             linked += len(record["issues"])

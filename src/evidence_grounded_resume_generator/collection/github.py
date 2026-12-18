@@ -1,4 +1,4 @@
-"""GitHub access through the gh CLI: merged pull requests, their commits and files, and the issues they link."""
+"""GitHub access through the gh CLI: merged pull requests, their commits, and the issues they link."""
 
 from __future__ import annotations
 
@@ -42,10 +42,9 @@ class GitHub:
         return bool(self._json(["pr", "list", "-R", slug, "--state", "merged", "--limit", "1", "--json", "number"]))
 
     def pr_detail(self, slug: str, number: int) -> dict[str, Any]:
-        """Files and commit SHAs of one pull request; a merged pull request never changes, so this can be cached."""
-        detail = self._json(["pr", "view", str(number), "-R", slug, "--json", "files,commits"])
-        return {"files": [f["path"] for f in detail.get("files", [])],
-                "shas": [c["oid"] for c in detail.get("commits", [])]}
+        """Commit SHAs of one pull request; a merged pull request never changes, so this can be cached."""
+        detail = self._json(["pr", "view", str(number), "-R", slug, "--json", "commits"])
+        return {"shas": [c["oid"] for c in detail.get("commits", [])]}
 
     def issues(self, slug: str) -> tuple[dict[int, dict[str, Any]], bool]:
         """Every issue of the repository by number, and whether the listing reached the limit."""
