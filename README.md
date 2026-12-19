@@ -127,11 +127,13 @@ any other record text. Issues linked from another repository are not followed.
 
 **Decision records and diff statistics.** Each merged pull request also carries `diffStats` (lines added and removed,
 from gh; no file names). A bullet may state one of these two numbers, exactly, only when it cites that pull request.
-`--adr-path <glob>` (repeatable, a git glob such as `docs/adr/*.md`; off by default) also exports the Architecture
+`--adr-path <glob>` (repeatable; `*` stays inside a folder and `**` crosses folders, e.g. `docs/adr/*.md`; use `/` even on
+Windows; off by default) also exports the Architecture
 Decision Records you added in the period, as `adr` records with title, `status` and text (cut at 5,000 characters,
 as the commit that added the file left it) linked to the pull request or commit that carried them. An ADR that someone
 else added is context, not your accomplishment: it is left out and counted in the manifest (`adrsSkipped`). Only added
-files are read, so a renamed or later edited ADR is not followed.
+files are read: a file you moved into the folder is a rename and not an addition, and an ADR edited later is not
+followed. A glob that matches no added file is reported as a warning.
 
 **Long histories.** One run makes at most 8 triage calls (`MAX_TRIAGE_BATCHES`) of at most 80 records
 (`MAX_TRIAGE_RECORDS`), run in parallel. Pull requests are packed whole with their commits, largest first, so the
