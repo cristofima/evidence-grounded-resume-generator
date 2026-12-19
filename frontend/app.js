@@ -381,6 +381,7 @@ async function submitJob(event) {
 
   submitButton.disabled = true;
   reviewSection.hidden = true;
+  questionsSection.hidden = true; // an answer saved while the job runs would make the job's own save of the ledger lose the race
   currentOutput = null;
   hideStatus();
   try {
@@ -416,6 +417,7 @@ async function submitJob(event) {
     setStatus(error instanceof Error ? error.message : "The request could not be completed.", "error");
   } finally {
     submitButton.disabled = false;
+    renderQuestions();
   }
 }
 
@@ -611,7 +613,9 @@ function questionCard(question) {
   }
   actions.append(actionButton(card, "Skip", { id: question.id, skip: true }));
   card.append(actions);
-  card.append(node("p", "question-error", ""));
+  const error = node("p", "question-error", "");
+  error.setAttribute("role", "alert");
+  card.append(error);
   return card;
 }
 
