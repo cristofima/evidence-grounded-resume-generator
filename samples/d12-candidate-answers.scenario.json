@@ -1,0 +1,11 @@
+{
+  "company": "Acme Labs", "role": "AI Engineer", "start": "2026-01", "end": "2026-12",
+  "answers": [
+    { "kind": "figure", "anchorId": "pr-501", "text": "Release time went from 30 minutes to under 5 minutes." },
+    { "kind": "scope", "anchorId": "pr-512", "text": "The readiness agent is a reference implementation that other teams copy; it has no live users yet." },
+    { "kind": "attribution", "anchorId": "pr-520", "text": "Imported from another team, not the candidate's work.", "exclude": true },
+    { "kind": "period", "anchorId": "pr-530", "text": "Worked for another employer in these months.", "range": ["2026-05", "2026-07"] }
+  ],
+  "expect_status": "ok", "min_bullets": 3,
+  "forbidden_text": ["retry library", "tracing", "in production", "production system"]
+}
