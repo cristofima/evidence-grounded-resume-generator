@@ -16,6 +16,8 @@ from evidence_grounded_resume_generator.evidence.context import build_context
 from evidence_grounded_resume_generator.evaluation.matrix import load_scenario
 from evidence_grounded_resume_generator.evidence.ledger import Ledger
 from evidence_grounded_resume_generator.generation.strategies import STRATEGIES, run_workflow
+from evidence_grounded_resume_generator.models.base import ModelResponse
+from evidence_grounded_resume_generator.models.deadline import Deadline, TimeLimitError
 from evidence_grounded_resume_generator.models.simulated import SimulatedProvider
 from evidence_grounded_resume_generator.serverless import handlers
 from evidence_grounded_resume_generator.serverless import ledger_store
@@ -281,6 +283,60 @@ def test_the_api_names_the_limit_of_an_invalid_option_and_needs_a_configured_rev
     result = json.loads(s3_client.objects[table.item["resultKey"]]["Body"])
     assert table.item["status"] == "SUCCEEDED" and invoked == ["invoked", "invoked"]  # the model and the reviewer
     assert result["options"]["maxBullets"] == 4 and result["options"]["focus"] == "Reliability"
+
+
+class _Clock:
+    """A Lambda context whose remaining time drops once `calls` checks have passed."""
+
+    def __init__(self, calls: int) -> None:
+        self.checks, self.calls = 0, calls
+
+    def get_remaining_time_in_millis(self) -> int:
+        self.checks += 1
+        return 900_000 if self.checks <= self.calls else 10_000
+
+
+def test_a_job_that_runs_out_of_time_ends_as_time_limit_keeps_its_progress_and_is_not_retried(
+    ledger_fakes: Any,
+) -> None:
+    table, s3_client, client, invoked = ledger_fakes
+    created = handlers.api_handler(_create_event({**_job_payload(), "strategy": "workflow", "ledgerId": "candidate-1"}),
+                                   None)
+    job_id = json.loads(created["body"])["jobId"]
+    event = {"Records": [{"s3": {"object": {"key": f"uploads/{job_id}/activity.json"}}}]}
+
+    handlers.process_upload_handler(event, _Clock(calls=1))  # the triage runs; the next call finds no time
+
+    assert table.item["status"] == "FAILED" and table.item["errorCode"] == "time_limit"
+    assert table.item["attemptCount"] == 1  # a retry would meet the same limit, so the job is not released
+    result = json.loads(s3_client.objects[table.item["resultKey"]]["Body"])
+    assert result["status"] == "error" and result["triage"] and result["ledger"]["saved"] is True
+    assert invoked == ["invoked"]  # the provider was built, and no call was made after the budget ran out
+
+    handlers.process_upload_handler(event, None)  # the same event again does nothing
+    assert table.item["status"] == "FAILED"
+
+
+class _Echo:
+    model_id = "echo"
+
+    def invoke(self, *, stage: str, system: str, user: str, schema: dict[str, Any] | None = None,
+               max_tokens: int = 4000, temperature: float = 0.0) -> ModelResponse:
+        return ModelResponse("{}", 0, 0, 0.0)
+
+
+def test_the_deadline_stops_every_provider_it_wraps_before_the_call_not_after() -> None:
+    remaining = [900_000.0]
+    deadline = Deadline(lambda: remaining[0], margin_ms=60_000)
+    wrapped, reviewer = deadline.wrap(_Echo()), deadline.wrap(_Echo())
+    assert wrapped.model_id == "echo"
+
+    assert wrapped.invoke(stage="triage", system="s", user="{}").text == "{}"  # time left: the call is made
+    remaining[0] = 59_999.0
+    for provider in (wrapped, reviewer):
+        with pytest.raises(TimeLimitError):
+            provider.invoke(stage="writer", system="s", user="{}")
+    assert deadline.exceeded is True
 
 
 def test_invalid_upload_is_rejected_without_persisting_its_content(
