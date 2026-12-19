@@ -9,10 +9,11 @@ import uuid
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import cached_property
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 from .activity import Evidence, InputError, parse_period
 from .facts import CandidateFact, QuestionRound
+from .themes import Theme
 from .triage import QUALITY_RANK, Triage
 
 MAX_TRIAGE_RECORDS = 80  # records in one triage call; a reply lists every ID, so it grows with this
@@ -48,7 +49,11 @@ class Cluster:
     @property
     def key(self) -> str:
         """Stable across runs while the group has the same records, unlike the positional `id`."""
-        return hashlib.sha256("\n".join(sorted(m.id for m in self.members)).encode()).hexdigest()[:16]
+        return group_key(m.id for m in self.members)
+
+
+def group_key(ids: Iterable[str]) -> str:
+    return hashlib.sha256("\n".join(sorted(ids)).encode()).hexdigest()[:16]
 
 
 @dataclass
@@ -74,6 +79,8 @@ class RunContext:
     prior_triage: Triage | None = None  # a cached triage of `prior_ids`, records that did not change since it was made
     prior_ids: frozenset[str] = frozenset()
     questions: QuestionRound | None = None  # None: do not ask the candidate anything in this run
+    themes: tuple[Theme, ...] | None = None  # None: no ledger, so groups carry no theme
+    theme_of: dict[str, str] = field(default_factory=dict)  # group ID to theme ID, set by the themes step
 
     @property
     def allowed_ids(self) -> frozenset[str]:
@@ -171,6 +178,9 @@ class RunContext:
             statements = self.statements_for([m.id for m in c.members])
             if statements:  # omitted when empty, so a run without answers sends the same payload as before
                 item["candidateStatements"] = statements
+            theme = self._themes_by_id.get(self.theme_of.get(c.id, ""))
+            if theme is not None:  # only with a ledger, so a run without one sends the same payload as before
+                item.update(themeId=theme.id, theme=theme.name, system=theme.system)
             clusters.append(item)
         payload: dict[str, Any] = {
             "experience": self.experience,
@@ -188,6 +198,16 @@ class RunContext:
 
     def scope_statements(self) -> list[str]:
         return list(dict.fromkeys(f.statement for f in self.facts if f.kind == "scope" and f.statement))
+
+    @property
+    def _themes_by_id(self) -> dict[str, Theme]:
+        return {theme.id: theme for theme in self.themes or ()}
+
+    def bullet_themes(self, output: dict[str, Any]) -> list[list[str]]:
+        """The themes each bullet cites, derived from its evidence IDs; empty lists when there is no ledger."""
+        owner = {i: theme.id for theme in self.themes or () for i in theme.evidence_ids}
+        bullets = output.get("experience", {}).get("bullets", [])
+        return [sorted({owner[i] for i in b.get("evidenceIds", []) if i in owner}) for b in bullets]
 
 
 def triage_batches(candidates: Sequence[Evidence], size: int = MAX_TRIAGE_RECORDS) -> list[list[Evidence]]:

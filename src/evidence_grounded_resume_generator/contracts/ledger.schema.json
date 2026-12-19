@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Evidence ledger",
-  "description": "What one candidate's runs keep between runs: the cached triage, the questions asked and the answers. IDs, grades, short phrases and candidate statements only; no evidence text.",
+  "description": "What one candidate's runs keep between runs: the cached triage, the themes with stable IDs, the records the clarify step has seen, the questions asked and the answers. IDs, grades, short phrases and candidate statements only; no evidence text.",
   "type": "object",
-  "required": ["version", "triage", "clarified", "questions"],
+  "required": ["version", "triage", "themes", "clarified", "questions"],
   "additionalProperties": false,
   "properties": {
-    "version": { "const": 1 },
+    "version": { "const": 2 },
     "triage": {
       "oneOf": [
         { "type": "null" },
@@ -41,7 +41,22 @@
         }
       ]
     },
-    "clarified": { "type": "array", "items": { "type": "string" } },
+    "themes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "system", "stage", "evidenceIds"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^t-[0-9]+$" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+          "system": { "type": "string", "maxLength": 60 },
+          "stage": { "enum": ["design", "build", "evaluate", "deploy", "operate", "other"] },
+          "evidenceIds": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "clarified": { "description": "Record IDs the clarify step has already seen.", "type": "array", "items": { "type": "string" } },
     "questions": {
       "type": "array",
       "items": {
