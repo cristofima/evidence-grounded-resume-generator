@@ -62,7 +62,7 @@ flowchart LR
     L1 --> S3[(S3 uploads<br/>presigned, 7-day expiry)]
     L1 --> J[(DynamoDB jobs and results<br/>7-day expiry)]
     L1 --> LD[(DynamoDB ledgers)]
-    L1 -- async invoke --> L2[Processor Lambda<br/>15 minutes, 2 retries]
+    S3 -- object created --> L2[Processor Lambda<br/>15 minutes, 2 retries]
     L2 --> BR[Amazon Bedrock<br/>model or inference profile]
     L2 --> S3
     L2 --> J

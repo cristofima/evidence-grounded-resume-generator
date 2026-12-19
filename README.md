@@ -263,7 +263,9 @@ Pop-Location
 `npm run synth` creates no AWS resources. Deployment requires CDK bootstrap, an enabled Bedrock model, an IAM-signed
 caller with `execute-api:Invoke`, and an appropriate `allowedOrigin` CDK context for the client. `npm run deploy`
 provisions resources; `npm run destroy` removes the stack and its stored job data. Neither command has been run for
-this implementation. The offline provider tests and CDK synthesis do not replace an AWS deployment test.
+this implementation. The offline provider tests and CDK synthesis do not replace an AWS deployment test. The
+step-by-step deploy, verify and cleanup guide, with the IAM policy a deploying identity needs, is
+[docs/deployment.md](docs/deployment.md).
 
 ## Samples and scenarios
 
