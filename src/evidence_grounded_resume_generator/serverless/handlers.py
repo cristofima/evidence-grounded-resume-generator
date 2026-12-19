@@ -196,8 +196,8 @@ def _questions_payload(ledger: Ledger, ledger_id: str) -> dict[str, Any]:
     owner = {i: theme.id for theme in ledger.themes for i in theme.evidence_ids}
     return {
         "ledgerId": ledger_id,
-        "themes": [{"id": t.id, "name": t.name, "system": t.system, "stage": t.stage}
-                   for t in ledger.themes if t.evidence_ids],
+        "themes": [{"id": t.id, "name": t.name, "system": t.system, "stage": t.stage,
+                    "evidenceIds": list(t.evidence_ids)} for t in ledger.themes if t.evidence_ids],
         "questions": [{**q, "themeId": owner.get(q["anchorId"])} for q in ledger.questions],
         "pending": len(ledger.pending()),
     }

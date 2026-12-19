@@ -710,6 +710,7 @@ def test_questions_are_read_and_answered_through_the_api_and_the_next_job_uses_t
     listed = _ledger_call("GET", QUESTIONS)
     assert listed["status"] == 200 and listed["pending"] == len(listed["questions"]) > 0
     assert all("themeId" in question for question in listed["questions"]) and listed["themes"]
+    assert all(theme["evidenceIds"] for theme in listed["themes"])
     first = listed["questions"][0]["id"]
 
     answered = _ledger_call("POST", ANSWERS, {"answers": [{"id": first, "text": "Cut review time from 2 days to 4 hours."}]})
