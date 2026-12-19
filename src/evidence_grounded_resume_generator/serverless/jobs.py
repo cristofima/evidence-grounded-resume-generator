@@ -56,7 +56,7 @@ class JobRequest:
     strategy: str
     vacancy: str | None = None
     ledger_id: str | None = None  # a ledger kept between jobs; None runs without one
-    keep_ledger: bool = False  # False: the ledger expires with the job data
+    keep_ledger: bool | None = None  # None: as the ledger was last saved; False: it expires with the job data
 
 
 def parse_job_request(payload: Any, today: date | None = None) -> JobRequest:
@@ -72,12 +72,12 @@ def parse_job_request(payload: Any, today: date | None = None) -> JobRequest:
         raise JobRequestError("invalid_period") from error
     return JobRequest(company, role, payload["start"], payload["end"],
                       payload.get("strategy", "workflow"), payload.get("vacancy", "").strip() or None,
-                      payload.get("ledgerId"), bool(payload.get("keepLedger", False)))
+                      payload.get("ledgerId"), payload.get("keepLedger"))
 
 
 def request_from_item(item: dict[str, Any]) -> JobRequest:
     """The request a stored job item was created from."""
-    optional = {key: item[key] for key in ("vacancy", "ledgerId", "keepLedger") if item.get(key)}
+    optional = {key: item[key] for key in ("vacancy", "ledgerId", "keepLedger") if item.get(key) is not None}
     return parse_job_request({key: item[key] for key in ("company", "role", "start", "end", "strategy")} | optional)
 
 
@@ -94,7 +94,7 @@ def run_job(activity_json: bytes, request: JobRequest, provider: ModelProvider, 
     context = build_context(
         records, company=request.company, role=request.role, start=request.start, end=request.end,
         vacancy=request.vacancy, today=date.today(), nonce=job_id[:8], facts=facts)
-    key = triage_key(provider.model_id, triage_prompt_hash(), context.vacancy)
+    key = triage_key(provider.model_id, triage_prompt_hash(), context.vacancy) if ledger else ""
     if ledger:
         context = ledger.prime(context, key)
     result = STRATEGIES[request.strategy](context, provider)
@@ -148,8 +148,12 @@ def validate_edited_output(
     return result
 
 
-def job_item(job_id: str, request: JobRequest, created_at: str, expires_at: int) -> dict[str, Any]:
-    """Build the minimal DynamoDB item; activity and generated content stay in S3."""
+def job_item(job_id: str, request: JobRequest, created_at: str, expires_at: int,
+             ledger_owner: str | None = None) -> dict[str, Any]:
+    """Build the minimal DynamoDB item; activity and generated content stay in S3.
+
+    `ledger_owner` names the caller whose ledgers the job may use, so a ledger ID only reaches that caller's ledger.
+    """
     if not JOB_ID_PATTERN.fullmatch(job_id):
         raise ValueError("job ID must be a lowercase UUID hex string")
     item = {
@@ -160,7 +164,9 @@ def job_item(job_id: str, request: JobRequest, created_at: str, expires_at: int)
         "expiresAt": expires_at,
     }
     item["ledgerId"], item["keepLedger"] = item.pop("ledger_id"), item.pop("keep_ledger")
-    for optional in ("vacancy", "ledgerId"):
+    if item["ledgerId"] is not None:
+        item["ledgerOwner"] = ledger_owner or "local"
+    for optional in ("vacancy", "ledgerId", "keepLedger"):
         if item[optional] is None:
             del item[optional]
     return item

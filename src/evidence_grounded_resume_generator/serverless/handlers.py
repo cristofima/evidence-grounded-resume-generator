@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
@@ -29,7 +30,7 @@ from .jobs import (
     run_job,
     validate_edited_output,
 )
-from .ledger_store import LedgerConflict, LedgerStore
+from .ledger_store import LedgerConflict, LedgerStore, LedgerStoreError
 
 MAX_JOB_BODY_BYTES = 16 * 1024
 MAX_EXPORT_BODY_BYTES = 64 * 1024
@@ -84,6 +85,13 @@ def _request_body(event: dict[str, Any], max_bytes: int = MAX_JOB_BODY_BYTES) ->
     return payload
 
 
+def _caller(event: dict[str, Any]) -> str:
+    """A short, stable name for the IAM caller API Gateway authenticated; it scopes the ledgers a job may use."""
+    identity = (event.get("requestContext") or {}).get("identity") or {}
+    arn = identity.get("userArn") or identity.get("caller") or "local"
+    return hashlib.sha256(str(arn).encode("utf-8")).hexdigest()[:16]
+
+
 def _create_job(event: dict[str, Any]) -> dict[str, Any]:
     request = parse_job_request(_request_body(event))
     job_id = uuid.uuid4().hex
@@ -102,7 +110,7 @@ def _create_job(event: dict[str, Any]) -> dict[str, Any]:
     )
     now = datetime.now(timezone.utc)
     _table().put_item(Item=job_item(
-        job_id, request, now.isoformat(), int(now.timestamp()) + JOB_TTL_SECONDS))
+        job_id, request, now.isoformat(), int(now.timestamp()) + JOB_TTL_SECONDS, _caller(event)))
     return _response(201, {
         "jobId": job_id,
         "status": "WAITING_FOR_UPLOAD",
@@ -217,23 +225,37 @@ def _process_claimed_upload(job_id: str) -> None:
     if not item:
         _set_job_status(job_id, "FAILED", error_code="job_not_found")
         return
+    request = request_from_item(item)
+    store, stored = None, None
+    # A ledger belongs to the caller who created the job; another caller's identical ID names another ledger.
+    partition = f"{item.get('ledgerOwner', 'local')}#{request.ledger_id}"
+    if request.ledger_id:
+        store = _ledger_store()
+        try:
+            stored = store.load(partition)
+        except InputError:
+            _set_job_status(job_id, "REJECTED", error_code="invalid_ledger")
+            return
     try:
-        request = request_from_item(item)
-        store = _ledger_store() if request.ledger_id else None
-        ledger, revision = store.load(request.ledger_id) if store and request.ledger_id else (None, None)
         result = run_job(body, request, BedrockProvider(
             os.environ["BEDROCK_MODEL_ID"], region=os.environ.get("AWS_REGION", "us-east-1"),
-            extra_fields=json.loads(os.environ.get("BEDROCK_EXTRA_FIELDS", "{}"))), job_id, ledger)
+            extra_fields=json.loads(os.environ.get("BEDROCK_EXTRA_FIELDS", "{}"))), job_id,
+            stored.ledger if stored else None)
     except InputError:
         _set_job_status(job_id, "REJECTED", error_code="invalid_activity")
         return
-    if store and ledger is not None and request.ledger_id:
-        expires_at = None if request.keep_ledger else int(datetime.now(timezone.utc).timestamp()) + JOB_TTL_SECONDS
+    if store and stored:
+        kept = stored.kept if request.keep_ledger is None else request.keep_ledger
+        expires_at = None if kept else int(datetime.now(timezone.utc).timestamp()) + JOB_TTL_SECONDS
+        # The generation is done; a ledger that cannot be stored is reported, never a reason to run it again.
         try:
-            store.save(request.ledger_id, ledger, revision, expires_at)
-            result["ledger"] = {"saved": True, "themes": len(ledger.themes), "pendingQuestions": len(ledger.pending())}
+            store.save(partition, stored.ledger, stored.revision, expires_at)
+            result["ledger"] = {"saved": True, "kept": kept, "themes": len(stored.ledger.themes),
+                                "pendingQuestions": len(stored.ledger.pending())}
         except LedgerConflict:
             result["ledger"] = {"saved": False, "error": "ledger_conflict"}
+        except (LedgerStoreError, ClientError):
+            result["ledger"] = {"saved": False, "error": "ledger_store_error"}
 
     result_key = f"{RESULT_PREFIX}/{job_id}.json"
     _s3_client().put_object(
