@@ -9,8 +9,7 @@ from aws_cdk import App, assertions
 from infra.stack import ResumeEvidenceStack
 
 
-@pytest.fixture(scope="module")
-def stack_template(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+def _synth(tmp_path_factory: pytest.TempPathFactory, **settings: Any) -> dict[str, Any]:
     tmp_path = tmp_path_factory.mktemp("cdk-stack")
     asset_path = tmp_path / "lambda"
     asset_path.mkdir()
@@ -18,12 +17,27 @@ def stack_template(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     stack = ResumeEvidenceStack(
         app,
         "TestResumeEvidenceStack",
-        model_id="openai.gpt-oss-120b-1:0",
+        **{"model_id": "openai.gpt-oss-120b-1:0", **settings},
         extra_fields={"reasoning_effort": "low"},
         allowed_origin="https://app.example.invalid",
         lambda_asset_path=asset_path,
     )
     return assertions.Template.from_stack(stack).to_json()
+
+
+def _bedrock_statements(template: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        statement
+        for resource in template["Resources"].values()
+        if resource["Type"] == "AWS::IAM::Policy"
+        for statement in resource["Properties"]["PolicyDocument"]["Statement"]
+        if "bedrock:InvokeModel" in statement.get("Action", [])
+    ]
+
+
+@pytest.fixture(scope="module")
+def stack_template(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    return _synth(tmp_path_factory)
 
 
 def test_stack_requires_iam_api_methods_and_ephemeral_private_storage(
@@ -67,21 +81,55 @@ def test_stack_requires_iam_api_methods_and_ephemeral_private_storage(
 def test_bedrock_invoke_permission_is_scoped_to_the_configured_model(
     stack_template: dict[str, Any],
 ) -> None:
-    resources = stack_template["Resources"]
-    statements = [
-        statement
-        for resource in resources.values()
-        if resource["Type"] == "AWS::IAM::Policy"
-        for statement in resource["Properties"]["PolicyDocument"]["Statement"]
-    ]
-    bedrock = [
-        statement
-        for statement in statements
-        if "bedrock:InvokeModel" in statement.get("Action", [])
-    ]
+    bedrock = _bedrock_statements(stack_template)
 
     assert len(bedrock) == 1
     assert "foundation-model/openai.gpt-oss-120b-1:0" in json.dumps(bedrock[0]["Resource"])
+
+
+def test_inference_profile_permission_is_the_profile_and_the_models_it_routes_to(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    template = _synth(
+        tmp_path_factory,
+        model_id="us.anthropic.claude-sonnet-4-6",
+        reviewer_model_id="us.anthropic.claude-haiku-4-5-20251001-v1:0",
+        routed_regions=["us-east-1", "us-east-2", "us-west-2"],
+    )
+    statements = _bedrock_statements(template)
+
+    assert len(statements) == 4  # a profile statement and a routed-model statement for each of the two profiles
+    assert all(statement["Action"] == "bedrock:InvokeModel" for statement in statements)
+    text = json.dumps(statements)
+    assert '"Resource": "*"' not in text and "foundation-model/*" not in text
+    profile, models = statements[0], statements[1]
+    assert "inference-profile/us.anthropic.claude-sonnet-4-6" in json.dumps(profile["Resource"])
+    assert "Condition" not in profile
+    routed = [json.dumps(arn) for arn in models["Resource"]]
+    assert len(routed) == 3 and all("foundation-model/anthropic.claude-sonnet-4-6" in arn for arn in routed)
+    assert [region in arn for region, arn in zip(["us-east-1", "us-east-2", "us-west-2"], routed)] == [True] * 3
+    assert "inference-profile/us.anthropic.claude-sonnet-4-6" in json.dumps(
+        models["Condition"]["StringLike"]["bedrock:InferenceProfileArn"])
+    assert "foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0" in json.dumps(statements[3]["Resource"])
+    variables = next(
+        resource["Properties"]["Environment"]["Variables"]
+        for resource in template["Resources"].values()
+        if resource["Type"] == "AWS::Lambda::Function"
+        and resource["Properties"]["Handler"].endswith("process_upload_handler")
+    )
+    assert variables["BEDROCK_REVIEWER_MODEL_ID"] == "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+
+
+def test_global_profile_adds_the_regionless_model_arn_and_a_regional_profile_needs_its_regions(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    statements = _bedrock_statements(_synth(tmp_path_factory, model_id="global.anthropic.claude-sonnet-4-6"))
+
+    assert len(statements) == 2
+    assert any("bedrock:::foundation-model/anthropic.claude-sonnet-4-6" in json.dumps(arn)
+               for arn in [statements[1]["Resource"]])
+    with pytest.raises(ValueError, match="routes to"):
+        _synth(tmp_path_factory, model_id="us.anthropic.claude-sonnet-4-6")
 
 
 def test_ledger_table_expires_items_and_only_the_processor_can_use_it(
