@@ -51,6 +51,17 @@ class ResumeEvidenceStack(Stack):
             time_to_live_attribute="expiresAt",
             removal_policy=RemovalPolicy.DESTROY,
         )
+        # TableV2 is AWS's recommendation for new tables; the jobs table above predates this one.
+        ledgers = dynamodb.TableV2(
+            self,
+            "Ledgers",
+            partition_key=dynamodb.Attribute(name="ledgerId", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="item", type=dynamodb.AttributeType.STRING),
+            billing=dynamodb.Billing.on_demand(),
+            encryption=dynamodb.TableEncryptionV2.aws_managed_key(),
+            time_to_live_attribute="expiresAt",
+            removal_policy=RemovalPolicy.DESTROY,
+        )
         uploads = s3.Bucket(
             self,
             "Uploads",
@@ -107,6 +118,7 @@ class ResumeEvidenceStack(Stack):
             reserved_concurrent_executions=2,
             environment={
                 "JOBS_TABLE_NAME": jobs.table_name,
+                "LEDGER_TABLE_NAME": ledgers.table_name,
                 "UPLOAD_BUCKET": uploads.bucket_name,
                 "BEDROCK_MODEL_ID": model_id,
                 "BEDROCK_EXTRA_FIELDS": json.dumps(extra_fields),
@@ -137,6 +149,12 @@ class ResumeEvidenceStack(Stack):
             iam.PolicyStatement(
                 actions=["dynamodb:GetItem", "dynamodb:UpdateItem"],
                 resources=[jobs.table_arn],
+            )
+        )
+        processor.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:BatchWriteItem"],
+                resources=[ledgers.table_arn],
             )
         )
         processor.add_to_role_policy(
@@ -213,4 +231,5 @@ class ResumeEvidenceStack(Stack):
 
         CfnOutput(self, "ApiUrl", value=api.url)
         CfnOutput(self, "JobsTableName", value=jobs.table_name)
+        CfnOutput(self, "LedgersTableName", value=ledgers.table_name)
         CfnOutput(self, "UploadBucketName", value=uploads.bucket_name)
