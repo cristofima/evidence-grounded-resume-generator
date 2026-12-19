@@ -246,24 +246,40 @@ class SimulatedProvider:
 
     def _single(self, payload: dict[str, Any]) -> dict[str, Any]:
         sources = [{"id": c["id"], "title": c["evidence"][0]["title"], "quality": c["quality"],
-                    "ids": [e["id"] for e in c["evidence"]]} for c in payload["clusters"]]
+                    "ids": [e["id"] for e in c["evidence"]], "statements": c.get("candidateStatements", [])}
+                   for c in payload["clusters"]]
         return self._compose(payload, sources, self._skill_groups(payload["clusters"]))
 
     def _writer(self, payload: dict[str, Any]) -> dict[str, Any]:
         order = {r["clusterId"]: -r["score"] for r in payload.get("rankings", {}).get("rankings", [])}
         clusters = sorted(payload["analysis"]["clusters"], key=lambda c: order.get(c["id"], 0))
-        sources = [{"id": c["id"], "title": c["theme"], "quality": c["confidence"], "ids": c["evidenceIds"]}
-                   for c in clusters]
+        statements = {c["id"]: c.get("candidateStatements", []) for c in payload["clusters"]}
+        sources = [{"id": c["id"], "title": c["theme"], "quality": c["confidence"], "ids": c["evidenceIds"],
+                    "statements": statements.get(c["id"], [])} for c in clusters]
         return self._compose(payload, sources, payload["skills"]["skills"])
 
     def _reviewer(self, payload: dict[str, Any]) -> dict[str, Any]:
         return {"verdict": "pass", "issues": []}
 
+    def _clarify(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Asks for a result where a well-described pull request states no figure, as a careful reader might."""
+        asked = {q["anchorId"] for q in payload["asked"]}
+        questions = []
+        for cluster in payload["clusters"]:
+            anchor = next((e for e in cluster["evidence"] if e["type"] == "pull_request"), None)
+            text = " ".join(f"{e['title']} {e['description']}" for e in cluster["evidence"])
+            if anchor is None or anchor["id"] in asked or cluster.get("candidateStatements") or re.search(r"\d", text):
+                continue
+            questions.append({"anchorId": anchor["id"], "kind": "figure",
+                              "question": f"What result did '{anchor['title']}' have? 'no number' is a valid answer."})
+        return {"questions": questions[:payload["max_questions"]]}
+
     def _compose(self, payload: dict[str, Any], sources: list[dict[str, Any]],
                  skills: list[dict[str, Any]]) -> dict[str, Any]:
         used: Counter[str] = Counter()
-        bullets = [{"text": self._lead(s["title"], used), "evidenceIds": list(s["ids"]),
-                    "confidence": s["quality"]} for s in sources[:payload["max_bullets"]]]
+        bullets = [{"text": self._lead(s["title"], used) + "".join(f"; {t[0].lower()}{t[1:].rstrip('.')}"
+                                                                   for t in s.get("statements", [])[:1]),
+                    "evidenceIds": list(s["ids"]), "confidence": s["quality"]} for s in sources[:payload["max_bullets"]]]
         names = [item["name"] for group in skills for item in group["items"]][:3]
         summary = f"Engineer with hands-on delivery in {', '.join(names)}" if len(sources) >= 2 and names else None
         if self._misbehaves(payload) and bullets:
