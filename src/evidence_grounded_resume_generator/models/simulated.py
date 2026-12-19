@@ -61,7 +61,7 @@ def _is_maintenance(record: dict[str, Any]) -> bool:
 
 
 def _base_quality(record: dict[str, Any]) -> str:
-    if record["type"] == "pull_request":
+    if record["type"] != "commit":
         return "high" if len(record["description"]) >= 40 else "medium"
     if _is_maintenance(record):
         return "low"

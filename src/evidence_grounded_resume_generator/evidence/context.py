@@ -180,7 +180,7 @@ class RunContext:
             members = [m for m in c.members if m.duplicate_of is None]
             item: dict[str, Any] = {
                 "id": c.id, "quality": c.quality,
-                "evidence": [m.summary(PR_PAYLOAD_CHARS if m.type == "pull_request" else COMMIT_PAYLOAD_CHARS)
+                "evidence": [m.summary(PR_PAYLOAD_CHARS if m.type != "commit" else COMMIT_PAYLOAD_CHARS)
                              for m in members][:MAX_MEMBERS_IN_PAYLOAD]}
             statements = self.statements_for([m.id for m in c.members])
             if statements:  # omitted when empty, so a run without answers sends the same payload as before

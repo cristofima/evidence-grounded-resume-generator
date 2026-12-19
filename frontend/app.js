@@ -467,7 +467,7 @@ const FRIENDLY_ERRORS = {
   invalid_ledger: "Your saved history is damaged and cannot be used.",
 };
 const KIND_LABELS = { figure: "Figure", scope: "Scope", attribution: "Attribution", period: "Period" };
-const RECORD_TYPES = { pull_request: "Pull request", commit: "Commit" };
+const RECORD_TYPES = { pull_request: "Pull request", commit: "Commit", adr: "Decision record" };
 const questionsSection = document.querySelector("#questions-section");
 const questionsContent = document.querySelector("#questions-content");
 const questionsCount = document.querySelector("#questions-count");
