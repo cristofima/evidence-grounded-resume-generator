@@ -196,9 +196,12 @@ job again. Questions are answered through two more IAM-authorized routes on the 
 the jobs: `GET /ledgers/{ledgerId}/questions` lists them with the theme of each question's record, and
 `POST /ledgers/{ledgerId}/answers` takes `{"answers": [{"id", "text" | "exclude" | "range" | "skip"}]}`, the shape of
 the CLI answers file and checked by the same code. An invalid answer changes nothing (422 with the problems), and a lost
-race is refused (409). The local review UI shows the pending questions per theme beside the evidence, and an answered
-one appears in the drawer of the statements about its theme; generate again with the same ledger name to apply the
-answers.
+race is refused (409). Each question carries a label set by code, never by a model: the title (cut to 120 characters),
+repository alias and date of the record it is about, so the candidate can tell which work is meant. The ledger holds
+that label and no other evidence text. The local review UI uses one ledger per signed-in user, named `default`, so the
+user never has to name or understand it: it loads the pending questions when the page opens, shows each with its label
+beside the evidence, and an answered one appears in the drawer of the statements about its theme; generating again
+applies the answers. The export carries no link to the pull request, so none is shown.
 
 To run the local review UI against a deployed stack, configure the API URL and the AWS profile that has permission to
 invoke it:
