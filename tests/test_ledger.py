@@ -377,7 +377,7 @@ def test_code_keeps_only_theme_assignments_it_can_verify():
     ]}
     assigned, created = accept_assignments(reply, clusters, themes)  # type: ignore[arg-type]
     assert assigned == {"cl-001": "t-1", "cl-002": "t-3", "cl-003": "t-3"}
-    assert [t.id for t in created] == ["t-3"] and len(created[0].name) <= MAX_THEME_TEXT
+    assert [t.id for t in created] == ["t-3"] and created[0].name == "Credit notes"  # cut at a word, within MAX_THEME_TEXT
 
 
 @pytest.mark.parametrize("run", STRATEGIES)

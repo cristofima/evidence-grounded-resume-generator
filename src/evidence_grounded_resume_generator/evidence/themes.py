@@ -60,7 +60,13 @@ def carry_over(clusters: Sequence[Cluster], themes: Sequence[Theme]) -> tuple[di
 
 
 def _clip(text: Any) -> str:
-    return " ".join(str(text).split())[:MAX_THEME_TEXT].rstrip()
+    """At most MAX_THEME_TEXT characters, cut at a word boundary."""
+    words = " ".join(str(text).split())
+    if len(words) <= MAX_THEME_TEXT:
+        return words
+    head = words[:MAX_THEME_TEXT + 1]
+    cut = head.rsplit(" ", 1)[0] if " " in head else head[:MAX_THEME_TEXT]
+    return cut.rstrip(" ,;:")
 
 
 def accept_assignments(reply: dict[str, Any], clusters: Sequence[Cluster],
