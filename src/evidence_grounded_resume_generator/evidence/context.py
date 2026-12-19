@@ -95,11 +95,23 @@ class RunContext:
                 for batch in triage_batches(self.fresh_candidates)]
 
     def statements_for(self, ids: Sequence[str]) -> list[str]:
-        """Candidate statements about the initiatives the cited records belong to (or about a cited record itself)."""
+        """Candidate statements that apply to the cited records.
+
+        A figure belongs to one initiative: it applies to the anchor's group. A scope statement describes a whole
+        system, so it applies to every group with a record from the anchor's repository.
+        """
         clusters = {self.evidence[i].cluster_id for i in ids if i in self.evidence}
-        return [fact.statement for fact in self.facts if fact.statement and (
-            fact.anchor_id in ids
-            or (fact.anchor_id in self.evidence and self.evidence[fact.anchor_id].cluster_id in clusters))]
+        repositories = {self.evidence[i].repository for i in ids if i in self.evidence}
+        repository_of = {r.id: r.repository for r in self.candidates}
+        statements = []
+        for fact in self.facts:
+            if not fact.statement:
+                continue
+            anchor = self.evidence.get(fact.anchor_id)
+            if fact.anchor_id in ids or (anchor is not None and anchor.cluster_id in clusters) or (
+                    fact.kind == "scope" and repository_of.get(fact.anchor_id) in repositories):
+                statements.append(fact.statement)
+        return statements
 
     def with_triage(self, triage: Triage) -> RunContext:
         """Apply a model's judgments to the candidate records.

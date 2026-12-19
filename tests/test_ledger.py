@@ -85,12 +85,20 @@ def test_disowned_records_cannot_be_cited():
 
 
 def test_statements_reach_only_their_group_in_the_payload():
-    ctx = triaged(raw_context(D12))
+    ctx = triaged(raw_context(D12, answers=[
+        {"kind": "figure", "anchorId": "pr-501", "text": "Release time went from 30 minutes to under 5 minutes."}]))
     clusters = {e["id"]: c for c in ctx.payload()["clusters"] for e in c["evidence"]}
     assert "30 minutes" in " ".join(clusters["pr-501"]["candidateStatements"])
-    assert "reference implementation" in " ".join(clusters["pr-512"]["candidateStatements"])
     assert "candidateStatements" not in clusters["pr-540"]
     assert all("candidateStatements" not in c for c in triaged(raw_context("d1-clear-initiative")).payload()["clusters"])
+
+
+def test_a_scope_statement_reaches_every_group_of_its_system():
+    ctx = triaged(raw_context(D12))
+    clusters = {e["id"]: c for c in ctx.payload()["clusters"] for e in c["evidence"]}
+    assert all("reference implementation" in " ".join(clusters[i]["candidateStatements"])
+               for i in ("pr-512", "pr-540"))
+    assert "30 minutes" not in " ".join(clusters["pr-540"]["candidateStatements"])
 
 
 def test_a_scope_answer_reaches_the_writer_and_the_reviewer():
