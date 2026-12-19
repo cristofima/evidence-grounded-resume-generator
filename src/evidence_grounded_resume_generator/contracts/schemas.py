@@ -13,6 +13,7 @@ def _load(name: str) -> dict[str, Any]:
 
 ACTIVITY_SCHEMA = _load("activity.schema.json")
 CV_OUTPUT_SCHEMA = _load("cv-output.schema.json")
+LEDGER_SCHEMA = _load("ledger.schema.json")
 
 _IDS = {"type": "array", "items": {"type": "string"}}
 _SKILLS = CV_OUTPUT_SCHEMA["properties"]["skills"]
@@ -75,9 +76,19 @@ REVIEW_SCHEMA = _obj({
     })},
 })
 
+# Questions for the candidate; code keeps only those tied to an eligible record (`evidence.facts.accept_questions`).
+CLARIFY_SCHEMA = _obj({
+    "questions": {"type": "array", "items": _obj({
+        "anchorId": {"type": "string"},
+        "kind": {"enum": ["figure", "scope", "attribution", "period"]},
+        "question": {"type": "string"},
+    })},
+})
+
 STAGE_SCHEMAS = {
     "triage": TRIAGE_SCHEMA,
     "verify": TRIAGE_SCHEMA,
+    "clarify": CLARIFY_SCHEMA,
     "single": GENERATION_SCHEMA,
     "analyst": CLUSTERS_SCHEMA,
     "skills": SKILLS_SCHEMA,

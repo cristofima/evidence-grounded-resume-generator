@@ -56,3 +56,16 @@ class Triage:
                         key=lambda item: item[:2])
         unmet = tuple(dict.fromkeys(r for part in parts for r in part.unmet_requirements))[:MAX_UNMET_REQUIREMENTS]
         return cls(flagged, tuple(group for _, _, group in ranked), unmet)
+
+    def restricted(self, ids: frozenset[str]) -> Triage:
+        """The judgments about `ids` only: what a cached triage still says about records that did not change."""
+        groups = tuple(TriageGroup(members, g.quality) for g in self.groups
+                       if (members := tuple(i for i in g.evidence_ids if i in ids)))
+        return Triage(tuple(i for i in self.flagged_ids if i in ids), groups, self.unmet_requirements,
+                      tuple(i for i in self.released_ids if i in ids))
+
+    def extended(self, new: Triage) -> Triage:
+        """A cached triage followed by the triage of new records; earlier groups keep their place."""
+        unmet = tuple(dict.fromkeys((*self.unmet_requirements, *new.unmet_requirements)))[:MAX_UNMET_REQUIREMENTS]
+        return Triage(tuple(dict.fromkeys((*self.flagged_ids, *new.flagged_ids))), self.groups + new.groups, unmet,
+                      tuple(dict.fromkeys((*self.released_ids, *new.released_ids))))
