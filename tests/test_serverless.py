@@ -685,3 +685,89 @@ def test_a_corrupt_stored_ledger_rejects_the_job_as_an_invalid_ledger(ledger_fak
         client.items[(partition, sort_key)] = item
     result = _ledger_job(table, s3_client, {})
     assert result["jobStatus"] == "REJECTED" and result["errorCode"] == "invalid_ledger" and invoked == []
+
+
+def _ledger_call(method: str, resource: str, body: Any = None, ledger_id: str = "candidate-1",
+                 caller: str = "") -> dict[str, Any]:
+    event: dict[str, Any] = {"httpMethod": method, "resource": resource, "pathParameters": {"ledgerId": ledger_id}}
+    if body is not None:
+        event["body"] = json.dumps(body)
+    if caller:
+        event["requestContext"] = {"identity": {"userArn": caller}}
+    response = handlers.api_handler(event, None)
+    return {"status": response["statusCode"], **json.loads(response["body"])}
+
+
+QUESTIONS, ANSWERS = "/ledgers/{ledgerId}/questions", "/ledgers/{ledgerId}/answers"
+
+
+def test_questions_are_read_and_answered_through_the_api_and_the_next_job_uses_the_answer(
+    ledger_fakes: Any,
+) -> None:
+    table, s3_client, _, _ = ledger_fakes
+    _ledger_job(table, s3_client, {})
+
+    listed = _ledger_call("GET", QUESTIONS)
+    assert listed["status"] == 200 and listed["pending"] == len(listed["questions"]) > 0
+    assert all("themeId" in question for question in listed["questions"]) and listed["themes"]
+    first = listed["questions"][0]["id"]
+
+    answered = _ledger_call("POST", ANSWERS, {"answers": [{"id": first, "text": "Cut review time from 2 days to 4 hours."}]})
+    assert answered["status"] == 200 and answered["recorded"] == 1 and answered["pending"] == listed["pending"] - 1
+    kept = next(q for q in _ledger_call("GET", QUESTIONS)["questions"] if q["id"] == first)
+    assert kept["status"] == "answered" and "4 hours" in kept["answer"]["text"]
+
+    second = _ledger_job(table, s3_client, {})
+    assert any("4 hours" in bullet["text"] for bullet in second["output"]["experience"]["bullets"])
+
+
+def test_a_rejected_answer_changes_nothing_and_says_which_one_is_wrong(ledger_fakes: Any) -> None:
+    table, s3_client, _, _ = ledger_fakes
+    _ledger_job(table, s3_client, {})
+    first = _ledger_call("GET", QUESTIONS)["questions"][0]["id"]
+
+    for answers in ([{"id": first, "text": "ok"}, {"id": "q-999", "text": "x"}],
+                    [{"id": first, "text": "x" * 301}], [{"text": "no id"}]):
+        refused = _ledger_call("POST", ANSWERS, {"answers": answers})
+        assert refused["status"] == 422 and refused["error"] == "invalid_answers" and refused["problems"]
+    assert _ledger_call("POST", ANSWERS, {"answers": [], "extra": 1})["status"] == 400
+    assert _ledger_call("POST", ANSWERS, {"answers": "x"})["status"] == 422
+    after = _ledger_call("GET", QUESTIONS)
+    assert after["pending"] == len(after["questions"])  # not even the valid first answer was kept
+
+
+def test_a_ledger_is_only_visible_to_its_caller_and_only_under_a_valid_id(ledger_fakes: Any) -> None:
+    table, s3_client, _, _ = ledger_fakes
+    _ledger_job(table, s3_client, {}, caller="arn:aws:iam::111111111111:user/one")
+    assert _ledger_call("GET", QUESTIONS, caller="arn:aws:iam::111111111111:user/one")["status"] == 200
+    for other in (_ledger_call("GET", QUESTIONS, caller="arn:aws:iam::111111111111:user/two"),
+                  _ledger_call("GET", QUESTIONS, ledger_id="candidate-2", caller="arn:aws:iam::111111111111:user/one"),
+                  _ledger_call("GET", QUESTIONS, ledger_id="../x"),
+                  _ledger_call("POST", ANSWERS, {"answers": []}, caller="arn:aws:iam::111111111111:user/two")):
+        assert other["status"] == 404 and other["error"] == "ledger_not_found"
+
+
+def test_a_lost_race_or_a_failing_store_is_reported_and_leaves_the_ledger(
+    ledger_fakes: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table, s3_client, client, _ = ledger_fakes
+    _ledger_job(table, s3_client, {})
+    first = _ledger_call("GET", QUESTIONS)["questions"][0]["id"]
+    real = handlers._ledger_store()
+
+    class Refusing(LedgerStore):
+        def __init__(self, error: Exception) -> None:
+            super().__init__(client, "ledgers")
+            self.error = error
+
+        def save(self, *args: Any, **kwargs: Any) -> int:
+            raise self.error
+
+    for failure, status, code in ((LedgerConflict("raced"), 409, "ledger_conflict"),
+                                  (LedgerStoreError("down"), 500, "ledger_store_error")):
+        monkeypatch.setattr(handlers, "_ledger_store", lambda error=failure: Refusing(error))
+        refused = _ledger_call("POST", ANSWERS, {"answers": [{"id": first, "text": "x"}]})
+        assert (refused["status"], refused["error"]) == (status, code)
+    monkeypatch.setattr(handlers, "_ledger_store", lambda: real)
+    after = _ledger_call("GET", QUESTIONS)
+    assert after["pending"] == len(after["questions"])

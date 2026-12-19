@@ -21,6 +21,7 @@ from ..markdown import to_markdown
 from ..validation.gate import validate_output
 
 MAX_FOCUS_CHARS = 2000
+LEDGER_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
 MAX_JOB_TRIAGE_BATCHES = 20  # the largest value a request may ask for; each batch is a model call
 JOB_REQUEST_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -37,7 +38,7 @@ JOB_REQUEST_SCHEMA: dict[str, Any] = {
         "maxTriageBatches": {"type": "integer", "minimum": 1, "maximum": MAX_JOB_TRIAGE_BATCHES},
         "reviewer": {"type": "boolean"},
         "strategy": {"enum": list(STRATEGIES)},
-        "ledgerId": {"type": "string", "pattern": r"^[a-z0-9][a-z0-9-]{0,63}$"},
+        "ledgerId": {"type": "string", "pattern": LEDGER_ID_PATTERN},
         "keepLedger": {"type": "boolean"},
     },
 }
