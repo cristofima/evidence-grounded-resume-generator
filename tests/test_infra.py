@@ -111,13 +111,13 @@ def test_inference_profile_permission_is_the_profile_and_the_models_it_routes_to
     assert "inference-profile/us.anthropic.claude-sonnet-4-6" in json.dumps(
         models["Condition"]["StringLike"]["bedrock:InferenceProfileArn"])
     assert "foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0" in json.dumps(statements[3]["Resource"])
-    variables = next(
-        resource["Properties"]["Environment"]["Variables"]
-        for resource in template["Resources"].values()
-        if resource["Type"] == "AWS::Lambda::Function"
-        and resource["Properties"]["Handler"].endswith("process_upload_handler")
-    )
-    assert variables["BEDROCK_REVIEWER_MODEL_ID"] == "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+    for handler in ("process_upload_handler", "api_handler"):  # the API checks it before it accepts `reviewer: true`
+        variables = next(
+            resource["Properties"]["Environment"]["Variables"]
+            for resource in template["Resources"].values()
+            if resource["Type"] == "AWS::Lambda::Function" and resource["Properties"]["Handler"].endswith(handler)
+        )
+        assert variables["BEDROCK_REVIEWER_MODEL_ID"] == "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 
 
 def test_global_profile_adds_the_regionless_model_arn_and_a_regional_profile_needs_its_regions(

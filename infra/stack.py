@@ -124,6 +124,7 @@ class ResumeEvidenceStack(Stack):
             retention=logs.RetentionDays.ONE_WEEK,
             removal_policy=RemovalPolicy.DESTROY,
         )
+        reviewer_environment = {"BEDROCK_REVIEWER_MODEL_ID": reviewer_model_id} if reviewer_model_id else {}
         api_function = lambda_.Function(
             self,
             "JobApi",
@@ -132,7 +133,11 @@ class ResumeEvidenceStack(Stack):
             code=lambda_.Code.from_asset(str(lambda_asset_path)),
             timeout=Duration.seconds(15),
             memory_size=512,
-            environment={"JOBS_TABLE_NAME": jobs.table_name, "UPLOAD_BUCKET": uploads.bucket_name},
+            environment={
+                "JOBS_TABLE_NAME": jobs.table_name,
+                "UPLOAD_BUCKET": uploads.bucket_name,
+                **reviewer_environment,  # the API refuses `reviewer: true` when no reviewer is configured
+            },
             log_group=logs.LogGroup(
                 self,
                 "JobApiLogs",
@@ -155,7 +160,7 @@ class ResumeEvidenceStack(Stack):
                 "UPLOAD_BUCKET": uploads.bucket_name,
                 "BEDROCK_MODEL_ID": model_id,
                 "BEDROCK_EXTRA_FIELDS": json.dumps(extra_fields),
-                **({"BEDROCK_REVIEWER_MODEL_ID": reviewer_model_id} if reviewer_model_id else {}),
+                **reviewer_environment,
             },
             max_event_age=Duration.hours(1),
             retry_attempts=2,
