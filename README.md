@@ -273,7 +273,9 @@ Pop-Location
 `npm run synth` creates no AWS resources. Deployment requires CDK bootstrap, an enabled Bedrock model, an IAM-signed
 caller with `execute-api:Invoke`, and an appropriate `allowedOrigin` CDK context for the client. `npm run deploy`
 provisions resources; `npm run destroy` removes the stack and its stored job data. Neither command has been run for
-this implementation. The offline provider tests and CDK synthesis do not replace an AWS deployment test.
+this implementation. The offline provider tests and CDK synthesis do not replace an AWS deployment test. The
+step-by-step deploy, verify and cleanup guide, with the IAM policy a deploying identity needs, is
+[docs/deployment.md](docs/deployment.md).
 
 ## Samples and scenarios
 
@@ -413,4 +415,11 @@ used the same model. No different-model review, human scoring or dated pricing w
   predate the current validator.
 - S3 / API Gateway / Lambda / DynamoDB stack (including the ledger table) and local review UI: synthesized and tested
   offline, never deployed.
-- Not built: Step Functions orchestration, human rubric scoring, LICENSE.
+- Not built: Step Functions orchestration, human rubric scoring.
+
+## Documentation and license
+
+[ARCHITECTURE.md](ARCHITECTURE.md) maps the code, [CONTRIBUTING.md](CONTRIBUTING.md) lists the setup and the rules that
+protect the experiment, [docs/threat-model.md](docs/threat-model.md) describes what is untrusted and what the gate does and
+does not catch, and [docs/end-to-end.md](docs/end-to-end.md) walks from Git history to bullets. Released under the
+[MIT License](LICENSE).

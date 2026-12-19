@@ -1,0 +1,96 @@
+# Deploy and clean up the AWS application
+
+This guide deploys the CDK stack in `infra/`, runs the review UI against it and removes everything afterwards. Use synthetic
+data only (`samples/`); do not upload a real export to a stack you are testing.
+
+> **Status.** The stack synthesizes and its offline tests pass. The commands below have not been run end to end against a real
+> account yet, so treat the verification and cleanup checks as the first thing to confirm and report back.
+
+## What gets created
+
+One CloudFormation stack, `ResumeEvidenceStack`:
+
+- an S3 bucket for uploads and results (public access blocked, AWS-managed encryption, objects expire after 7 days);
+- two DynamoDB tables, jobs and ledgers (items expire after 7 days);
+- an API Gateway REST API with IAM authorization on every route, stage `prod`;
+- two Lambda functions (API and processor), with three CloudWatch log groups (API access logs and one per Lambda, kept
+  seven days);
+- IAM roles scoped to that bucket, those tables and the configured Bedrock model.
+
+Every resource has the `DESTROY` removal policy and the bucket empties itself on deletion, so `cdk destroy` leaves nothing of
+the stack behind except the shared CDK bootstrap resources.
+
+## Prerequisites
+
+- An AWS account and an IAM user or role that is **not** the root user.
+- Node.js 20 or later, `uv`, and the AWS CLI configured with that identity (`$env:AWS_PROFILE = "<profile>"`).
+- A Bedrock model or inference profile that this account can invoke. Check it first:
+  `uv run python scripts\probe_models.py --profile <profile> <model-id>`. See "IAM for the Bedrock provider" in the
+  [README](../README.md) and [iam-policy.example.json](iam-policy.example.json).
+- The account bootstrapped for CDK in the target Region (once per account and Region, by an administrator):
+  `npx cdk bootstrap aws://<ACCOUNT_ID>/us-east-1`. The bootstrap stack (`CDKToolkit`) is shared by every CDK app and is not
+  removed by the cleanup below.
+- Permission for the deploying identity to use the bootstrap roles instead of broad service permissions:
+  [iam-deploy-policy.example.json](iam-deploy-policy.example.json) (fill `<ACCOUNT_ID>`, attach to the user or role). It
+  grants `sts:AssumeRole` on the `cdk-*` bootstrap roles, reading the stack status and invoking the API.
+
+## Deploy
+
+```powershell
+Set-Location infra
+npm ci
+npm run synth        # builds the Lambda asset and renders the template; creates no resources
+npm run deploy -- -c bedrockModelId=us.anthropic.claude-sonnet-4-6 -c allowedOrigin=http://localhost:5173
+Set-Location ..
+```
+
+Context values: `bedrockModelId` (default `openai.gpt-oss-120b-1:0`), `bedrockReviewerModelId` (optional, the workflow
+reviewer), `bedrockRoutedRegions` (Regions an inference profile routes to; `us.*` defaults to `us-east-1`, `us-east-2` and
+`us-west-2`), `allowedOrigin` (the CORS origin of the UI, default `http://localhost:5173`). CDK asks you to approve the IAM
+changes before it deploys.
+
+The deploy prints the outputs `ApiUrl`, `UploadBucketName`, `JobsTableName` and `LedgersTableName`.
+
+## Verify the journey
+
+```powershell
+$env:AWS_PROFILE = "<profile>"
+$env:RESUME_EVIDENCE_API_URL = "<ApiUrl output, without a trailing slash>"
+$env:RESUME_EVIDENCE_REGION = "us-east-1"
+uv run python scripts\dev_server.py
+```
+
+Open `http://localhost:5173` and, with a synthetic file such as `samples\d12-candidate-answers.activity.json`:
+
+1. Enter company, role and confirmed dates, upload the file and wait for the job to finish.
+2. Open a statement and check that its evidence drawer shows the supporting records.
+3. Answer a pending question, reload the page and confirm it is gone from the list and appears in the drawer of its theme.
+4. Generate again, then export the Markdown. A result with gate violations must not export.
+
+The browser never receives AWS credentials: the local server signs each request with your profile.
+
+## Clean up
+
+```powershell
+Set-Location infra
+npm run destroy -- --force
+Set-Location ..
+aws cloudformation describe-stacks --stack-name ResumeEvidenceStack   # expect: "does not exist"
+```
+
+Then confirm nothing is left: the stack no longer exists, the bucket named in `UploadBucketName` is gone (`aws s3api
+head-bucket --bucket <name>` fails), and so are the two tables (`aws dynamodb list-tables`) and the three log groups
+(`aws logs describe-log-groups --query "logGroups[?contains(logGroupName, 'ResumeEvidence')].logGroupName"`). Uploads, jobs and
+ledgers would also expire on their own after seven days, but the stack itself and its logs stay until destroyed.
+
+The CDK bootstrap stack and its staging bucket are shared and remain. Remove them only if no other CDK app uses the account.
+Delete local files you no longer need: `results\` and any real export under `private-exports\`.
+
+## Troubleshooting
+
+- `... is not available for this account` from a job: the model is not enabled for the account; probe it again and pick another.
+- `AccessDenied` from `cdk deploy`: the identity cannot assume the bootstrap roles; see the deploy policy above.
+- A job ends as `time_limit`: the history needs more than the 15-minute processor limit; narrow the period or lower
+  `maxTriageBatches` (see the README).
+- The deploy fails on the processor's reserved concurrency (2): a new account can have too little unreserved Lambda
+  concurrency; request a quota increase or lower the value in `infra/stack.py`.
