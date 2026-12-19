@@ -167,7 +167,7 @@ class RunContext:
             if statements:  # omitted when empty, so a run without answers sends the same payload as before
                 item["candidateStatements"] = statements
             clusters.append(item)
-        return {
+        payload: dict[str, Any] = {
             "experience": self.experience,
             "vacancy": self.vacancy,
             "focus": self.focus,
@@ -176,6 +176,13 @@ class RunContext:
             "allowed_evidence_ids": sorted(self.allowed_ids),
             "clusters": clusters,
         }
+        scope = self.scope_statements()
+        if scope:  # the summary spans every system, so it sees every scope limit at once
+            payload["candidate_scope"] = scope
+        return payload
+
+    def scope_statements(self) -> list[str]:
+        return list(dict.fromkeys(f.statement for f in self.facts if f.kind == "scope" and f.statement))
 
 
 def triage_batches(candidates: Sequence[Evidence], size: int = MAX_TRIAGE_RECORDS) -> list[list[Evidence]]:
