@@ -106,6 +106,8 @@ def test_a_scope_answer_reaches_the_writer_and_the_reviewer():
     run_workflow(raw_context(D12), provider)
     payloads = dict(provider.calls)
     assert "reference implementation" in payloads["writer"] and "reference implementation" in payloads["reviewer"]
+    assert '"candidate_scope"' in payloads["writer"] and '"candidate_scope"' in payloads["reviewer"]
+    assert '"candidate_scope"' not in triaged(raw_context("d1-clear-initiative")).payload()
 
 
 def test_an_unchanged_history_reuses_the_saved_triage_without_a_call():
