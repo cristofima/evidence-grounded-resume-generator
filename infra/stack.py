@@ -135,6 +135,7 @@ class ResumeEvidenceStack(Stack):
             memory_size=512,
             environment={
                 "JOBS_TABLE_NAME": jobs.table_name,
+                "LEDGER_TABLE_NAME": ledgers.table_name,
                 "UPLOAD_BUCKET": uploads.bucket_name,
                 **reviewer_environment,  # the API refuses `reviewer: true` when no reviewer is configured
             },
@@ -190,12 +191,13 @@ class ResumeEvidenceStack(Stack):
                 resources=[jobs.table_arn],
             )
         )
-        processor.add_to_role_policy(
-            iam.PolicyStatement(
-                actions=["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:BatchWriteItem"],
-                resources=[ledgers.table_arn],
+        for ledger_user in (api_function, processor):  # the API answers questions, the processor learns them
+            ledger_user.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:BatchWriteItem"],
+                    resources=[ledgers.table_arn],
+                )
             )
-        )
         processor.add_to_role_policy(
             iam.PolicyStatement(
                 actions=["s3:GetObject"],
@@ -258,6 +260,17 @@ class ResumeEvidenceStack(Stack):
             authorization_type=apigateway.AuthorizationType.IAM,
         )
         job_resource.add_resource("export").add_method(
+            "POST",
+            apigateway.LambdaIntegration(api_function),
+            authorization_type=apigateway.AuthorizationType.IAM,
+        )
+        ledger_resource = api.root.add_resource("ledgers").add_resource("{ledgerId}")
+        ledger_resource.add_resource("questions").add_method(
+            "GET",
+            apigateway.LambdaIntegration(api_function),
+            authorization_type=apigateway.AuthorizationType.IAM,
+        )
+        ledger_resource.add_resource("answers").add_method(
             "POST",
             apigateway.LambdaIntegration(api_function),
             authorization_type=apigateway.AuthorizationType.IAM,
