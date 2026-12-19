@@ -358,6 +358,10 @@ def test_code_places_a_regrouped_group_by_most_of_its_records_and_moves_them():
     assert assigned == {"cl-001": "t-1"} and unplaced == [unknown]
     updated = apply_assignments(themes, [regrouped], assigned)  # type: ignore[list-item]
     assert updated[0].evidence_ids == ("a", "b", "c", "d") and updated[1].evidence_ids == ()
+    # the emptied theme keeps its number, so a new theme never reuses it
+    reply = {"assignments": [{"clusterId": "cl-002", "themeId": "new-1"}],
+             "newThemes": [{"id": "new-1", "name": "Reports", "system": "a REST API", "stage": "build"}]}
+    assert accept_assignments(reply, [unknown], updated)[1][0].id == "t-3"  # type: ignore[list-item]
 
 
 def test_code_keeps_only_theme_assignments_it_can_verify():

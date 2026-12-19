@@ -48,12 +48,13 @@ def carry_over(clusters: Sequence[Cluster], themes: Sequence[Theme]) -> tuple[di
     when the triage regroups records. Returns those assignments and the groups only a model can place.
     """
     owner = {record_id: theme for theme in themes for record_id in theme.evidence_ids}
+    number = {theme.id: theme.number for theme in themes}
     assigned: dict[str, str] = {}
     unplaced: list[Cluster] = []
     for cluster in clusters:
         votes = Counter(owner[m.id].id for m in cluster.members if m.id in owner)
         if votes:
-            assigned[cluster.id] = min(votes, key=lambda theme_id: (-votes[theme_id], int(theme_id[2:])))
+            assigned[cluster.id] = min(votes, key=lambda theme_id: (-votes[theme_id], number[theme_id]))
         else:
             unplaced.append(cluster)
     return assigned, unplaced
@@ -102,7 +103,11 @@ def accept_assignments(reply: dict[str, Any], clusters: Sequence[Cluster],
 
 def apply_assignments(themes: Sequence[Theme], clusters: Sequence[Cluster],
                       assigned: dict[str, str]) -> tuple[Theme, ...]:
-    """Records of an assigned group join its theme and leave any other, so a record belongs to one theme only."""
+    """Records of an assigned group join its theme and leave any other, so a record belongs to one theme only.
+
+    A theme left with no records stays in the ledger, so its number is never given to another theme; the themes step
+    does not see it.
+    """
     moved = {m.id: assigned[c.id] for c in clusters if c.id in assigned for m in c.members}
     updated = []
     for theme in themes:
