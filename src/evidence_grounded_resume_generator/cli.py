@@ -9,10 +9,13 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
 from .evaluation.matrix import (acceptance, build_scenario_context, evaluate, load_scenario, merge_results,
                                 review_finished, to_markdown)
 from .evaluation.runinfo import build_run_info, now
 from .evidence.activity import InputError, load_activity_paths
+from .evidence.ledger import Ledger, triage_key
+from .generation.prompts import PROMPT_VERSION
 from .generation.strategies import STRATEGIES, run_workflow
 from .markdown import to_markdown as cv_markdown
 from .models.base import ModelProvider
@@ -69,8 +72,13 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_generate(args: argparse.Namespace) -> int:
     scenario = load_scenario(Path(args.scenario))
-    ctx = build_scenario_context([Path(p) for p in args.activity], scenario)
+    ledger = Ledger.load(Path(args.ledger)) if args.ledger else None
+    ctx = build_scenario_context([Path(p) for p in args.activity], scenario,
+                                 facts=ledger.facts() if ledger else ())
     provider: ModelProvider = _provider_factory(args)()
+    key = triage_key(provider.model_id, PROMPT_VERSION, ctx.vacancy)
+    if ledger:
+        ctx = ledger.prime(ctx, key)
     if args.reviewer_model_id:
         if args.strategy != "workflow" or args.provider != "bedrock":
             print("error: --reviewer-model-id needs --strategy workflow and --provider bedrock", file=sys.stderr)
@@ -93,7 +101,83 @@ def cmd_generate(args: argparse.Namespace) -> int:
         print(f"  violation: {issue}")
     if result.error:
         print(f"  error: {result.error}")
+    if ledger and args.ledger:
+        ledger.record_run(ctx, key, result.triage, result.questions, result.clarified)
+        ledger.save(Path(args.ledger))
+        print(f"ledger: {len(ctx.prior_ids)} record(s) reused from the saved triage, {len(result.questions)} new "
+              f"question(s), {len(ledger.pending())} pending; answer with: resume-evidence answer --ledger {args.ledger}")
     return {"ok": 0, "insufficient_evidence": 3}.get(result.status, 2)
+
+
+def _print_question(question: dict[str, Any]) -> None:
+    answer = question["answer"]
+    shown = f" -> {answer.get('text') or ('excluded' if answer.get('exclude') else answer.get('range') or 'no number')}" \
+        if answer else ""
+    print(f"{question['id']} [{question['kind']}, {question['status']}] about {question['anchorId']}: "
+          f"{question['question']}{shown}")
+
+
+def cmd_questions(args: argparse.Namespace) -> int:
+    ledger = Ledger.load(Path(args.ledger))
+    shown = ledger.questions if args.all else ledger.pending()
+    for question in shown:
+        _print_question(question)
+    print(f"{len(ledger.pending())} pending of {len(ledger.questions)} question(s)")
+    return 0
+
+
+def _answer_interactively(ledger: Ledger) -> int:
+    print("Answer in one line. Empty: skip. 'no number': no figure. 'not mine': not your work (attribution). "
+          "'YYYY-MM YYYY-MM': a range to exclude (period). 'q': stop.")
+    answered = 0
+    for question in ledger.pending():
+        _print_question(question)
+        reply = input("> ").strip()
+        if reply.lower() == "q":
+            break
+        try:
+            _apply_answer(ledger, question["id"], reply)
+            answered += 1
+        except InputError as error:
+            print("  not recorded:", *error.problems, sep="\n    ", file=sys.stderr)
+    return answered
+
+
+def _apply_answer(ledger: Ledger, question_id: str, reply: str) -> None:
+    kind = next((q["kind"] for q in ledger.questions if q["id"] == question_id), "")
+    lowered = reply.lower()
+    if not reply:
+        ledger.answer(question_id, skip=True)
+    elif lowered == "no number":
+        ledger.answer(question_id)
+    elif kind == "attribution" and lowered == "not mine":
+        ledger.answer(question_id, text="not the candidate's work", exclude=True)
+    elif kind == "period":
+        ledger.answer(question_id, period=reply.split()[:2])
+    else:
+        ledger.answer(question_id, text=reply)
+
+
+def cmd_answer(args: argparse.Namespace) -> int:
+    path = Path(args.ledger)
+    ledger = Ledger.load(path)
+    if args.file:
+        items = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        for item in items:
+            if item.get("skip"):
+                ledger.answer(item["id"], skip=True)
+            else:
+                ledger.answer(item["id"], text=item.get("text", ""), exclude=bool(item.get("exclude")),
+                              period=item.get("range"))
+        count = len(items)
+    elif args.id:
+        _apply_answer(ledger, args.id, " ".join(args.text or []))
+        count = 1
+    else:
+        count = _answer_interactively(ledger)
+    ledger.save(path)
+    print(f"recorded {count} answer(s); {len(ledger.pending())} pending. Rerun generate with --ledger to use them.")
+    return 0
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
@@ -172,8 +256,24 @@ def main(argv: list[str] | None = None) -> int:
     generate.add_argument("--reviewer-model-id",
                           help="workflow on Bedrock only: another model for the reviewer, so a model does not review "
                                "its own text (recorded as reviewerModel in result.json)")
+    generate.add_argument("--ledger", help="local JSON kept between runs (keep it out of version control): caches the "
+                                           "triage, asks the candidate about unclear evidence and applies the answers")
     _add_provider_args(generate)
     generate.set_defaults(handler=cmd_generate)
+
+    questions = commands.add_parser("questions", help="list the questions a ledger holds for the candidate")
+    questions.add_argument("--ledger", required=True)
+    questions.add_argument("--all", action="store_true", help="also show answered and skipped questions")
+    questions.set_defaults(handler=cmd_questions)
+
+    answer = commands.add_parser("answer", help="answer pending questions (interactive without --id or --file)")
+    answer.add_argument("--ledger", required=True)
+    answer.add_argument("--id", help="question ID, e.g. q-3")
+    answer.add_argument("--text", nargs="*", help="the answer; empty skips, 'no number', 'not mine' or "
+                                                   "'YYYY-MM YYYY-MM' for a period")
+    answer.add_argument("--file", help='JSON list: [{"id": "q-1", "text": "..."}, {"id": "q-2", "skip": true}, '
+                                       '{"id": "q-3", "exclude": true}, {"id": "q-4", "range": ["2026-05", "2026-07"]}]')
+    answer.set_defaults(handler=cmd_answer)
 
     run = commands.add_parser("evaluate", help="run every sample through every strategy")
     run.add_argument("--samples", default="samples")
