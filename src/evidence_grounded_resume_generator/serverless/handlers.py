@@ -191,6 +191,11 @@ def _ledger_partition(event: dict[str, Any]) -> str | None:
     return f"{_caller(event)}#{ledger_id}"
 
 
+def _ledger_expiry(kept: bool) -> int | None:
+    """A kept ledger never expires; any other one expires with the job data, counted from this save."""
+    return None if kept else int(datetime.now(timezone.utc).timestamp()) + JOB_TTL_SECONDS
+
+
 def _questions_payload(ledger: Ledger, ledger_id: str) -> dict[str, Any]:
     """What the review UI shows: each question with the theme of its record, and the themes that have records."""
     owner = {i: theme.id for theme in ledger.themes for i in theme.evidence_ids}
@@ -237,10 +242,8 @@ def _answer_questions(event: dict[str, Any]) -> dict[str, Any]:
         recorded = stored.ledger.apply_answers(payload["answers"])
     except InputError as error:
         return _response(422, {"error": "invalid_answers", "problems": error.problems})
-    kept = stored.kept
-    expires_at = None if kept else int(datetime.now(timezone.utc).timestamp()) + JOB_TTL_SECONDS
     try:
-        _ledger_store().save(partition, stored.ledger, stored.revision, expires_at)
+        _ledger_store().save(partition, stored.ledger, stored.revision, _ledger_expiry(stored.kept))
     except LedgerConflict:
         return _response(409, {"error": "ledger_conflict"})
     except (LedgerStoreError, ClientError):
@@ -324,10 +327,9 @@ def _process_claimed_upload(job_id: str, deadline: Deadline) -> None:
         return
     if store and stored:
         kept = stored.kept if request.keep_ledger is None else request.keep_ledger
-        expires_at = None if kept else int(datetime.now(timezone.utc).timestamp()) + JOB_TTL_SECONDS
         # The generation is done; a ledger that cannot be stored is reported, never a reason to run it again.
         try:
-            store.save(partition, stored.ledger, stored.revision, expires_at)
+            store.save(partition, stored.ledger, stored.revision, _ledger_expiry(kept))
             result["ledger"] = {"saved": True, "kept": kept, "themes": len(stored.ledger.themes),
                                 "pendingQuestions": len(stored.ledger.pending())}
         except LedgerConflict:
