@@ -1,8 +1,10 @@
 """The evidence ledger: what one candidate's runs keep between runs, so a run does not start from zero.
 
 It caches the triage per record (a record whose text did not change is not triaged again), keeps the themes with
-stable IDs that the evidence groups belong to, and keeps the questions asked to the candidate and their answers. It holds IDs, grades, short phrases and candidate statements only,
-never evidence text; it lives in a local file the user keeps out of version control.
+stable IDs that the evidence groups belong to, and keeps the questions asked to the candidate and their answers. It holds
+IDs, grades, short phrases and candidate statements only, plus a cut title, repository alias and date beside each
+question so the candidate can tell which work it is about; no other evidence text. It lives in a local file the user
+keeps out of version control, or in an expiring DynamoDB table.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from typing import Any, Sequence
 
 from jsonschema import Draft202012Validator
 
-from ..contracts.schemas import LEDGER_SCHEMA
+from ..contracts.schemas import LEDGER_SCHEMA, MAX_ANCHOR_TITLE
 from .activity import Evidence, InputError
 from .context import RunContext, group_key
 from .facts import CandidateFact, QuestionRound
@@ -25,6 +27,12 @@ from .themes import Theme
 from .triage import Triage
 
 LEDGER_VERSION = 2
+
+
+def anchor_label(record: Evidence) -> dict[str, str]:
+    """What the candidate needs to recognise a record: its title (cut), repository alias and date."""
+    return {"title": " ".join(record.title.split())[:MAX_ANCHOR_TITLE], "repository": record.repository[:80],
+            "date": record.date.isoformat()}
 
 
 def record_hash(record: Evidence) -> str:
@@ -155,6 +163,12 @@ class Ledger:
         number = max((int(q["id"][2:]) for q in self.questions), default=0)
         for offset, question in enumerate(questions, start=1):
             self.questions.append({"id": f"q-{number + offset}", **question, "status": "pending", "answer": None})
+        # Code names the work each question is about; a question saved before this existed is labeled when its record
+        # is next seen.
+        labels = {r.id: anchor_label(r) for r in ctx.candidates}
+        for saved in self.questions:
+            if "anchor" not in saved and saved["anchorId"] in labels:
+                saved["anchor"] = labels[saved["anchorId"]]
 
     def answer(self, question_id: str, *, text: str = "", skip: bool = False, exclude: bool = False,
                period: list[str] | None = None) -> dict[str, Any]:

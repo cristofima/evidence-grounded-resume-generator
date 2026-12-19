@@ -124,7 +124,9 @@ def _shown_answer(answer: dict[str, Any] | None) -> str:
 
 
 def _print_question(question: dict[str, Any]) -> None:
-    print(f"{question['id']} [{question['kind']}, {question['status']}] about {question['anchorId']}: "
+    anchor = question.get("anchor")
+    about = f"{anchor['title']} ({anchor['repository']}, {anchor['date']})" if anchor else question["anchorId"]
+    print(f"{question['id']} [{question['kind']}, {question['status']}] about {about}: "
           f"{question['question']}{_shown_answer(question['answer'])}")
 
 

@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import date
 from types import SimpleNamespace
 
@@ -6,8 +7,8 @@ import pytest
 
 from conftest import SAMPLES, TODAY, raw_context, triaged
 from evidence_grounded_resume_generator.cli import main
-from evidence_grounded_resume_generator.contracts.schemas import (ANSWER_KINDS, LEDGER_SCHEMA, MAX_QUESTION_CHARS,
-                                                                  MAX_THEME_TEXT, STAGE_THEMES)
+from evidence_grounded_resume_generator.contracts.schemas import (ANSWER_KINDS, LEDGER_SCHEMA, MAX_ANCHOR_TITLE,
+                                                                  MAX_QUESTION_CHARS, MAX_THEME_TEXT, STAGE_THEMES)
 from evidence_grounded_resume_generator.evaluation.matrix import build_scenario_context, load_scenario
 from evidence_grounded_resume_generator.evidence.activity import InputError
 from evidence_grounded_resume_generator.evidence.context import group_key
@@ -238,9 +239,35 @@ def test_ledger_round_trips_and_refuses_a_corrupt_file(tmp_path):
 def test_the_ledger_schema_matches_the_code_limits():
     item = LEDGER_SCHEMA["properties"]["questions"]["items"]["properties"]
     assert tuple(item["kind"]["enum"]) == ANSWER_KINDS and item["question"]["maxLength"] == MAX_QUESTION_CHARS
+    assert item["anchor"]["properties"]["title"]["maxLength"] == MAX_ANCHOR_TITLE
     theme = LEDGER_SCHEMA["properties"]["themes"]["items"]["properties"]
     assert theme["name"]["maxLength"] == theme["system"]["maxLength"] == MAX_THEME_TEXT
     assert tuple(theme["stage"]["enum"]) == STAGE_THEMES
+
+
+def test_a_question_carries_the_title_repository_and_date_of_its_record_set_by_code():
+    ctx = raw_context(D12)
+    record = next(r for r in ctx.candidates if r.id == "pr-540")
+    ledger = Ledger()
+    ledger.record_run(ctx, "k", None, [{"anchorId": "pr-540", "kind": "figure", "question": "Result?"},
+                                       {"anchorId": "pr-unknown", "kind": "scope", "question": "Production?"}], [])
+    known, unknown = ledger.questions
+    assert known["anchor"] == {"title": record.title[:MAX_ANCHOR_TITLE], "repository": record.repository,
+                               "date": record.date.isoformat()}
+    assert "anchor" not in unknown  # a record this run did not see is not guessed at
+    assert Ledger.from_dict(ledger.to_dict()).questions == ledger.questions
+
+
+def test_a_question_saved_without_a_label_gets_one_when_its_record_is_next_seen_and_the_title_is_cut():
+    ctx = raw_context(D12)
+    ledger = Ledger()
+    ledger.questions = [{"id": "q-1", "kind": "figure", "anchorId": "pr-540", "question": "Result?",
+                         "status": "pending", "answer": None}]
+    long_title = replace(next(r for r in ctx.candidates if r.id == "pr-540"), title="word  " * 60)
+    ledger.record_run(replace(ctx, candidates=(long_title,)), "k", None, [], [])
+    label = ledger.questions[0]["anchor"]
+    assert len(label["title"]) == MAX_ANCHOR_TITLE and "  " not in label["title"]
+    Ledger.from_dict(ledger.to_dict())  # the labeled ledger still passes the schema
 
 
 @pytest.mark.parametrize("content", ["not json", '{"id": "q-1"}', '[{"text": "no id"}]', '["q-1"]'])
