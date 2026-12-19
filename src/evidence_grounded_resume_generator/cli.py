@@ -171,27 +171,19 @@ def _apply_answer(ledger: Ledger, question_id: str, reply: str) -> None:
         ledger.answer(question_id, text=reply)
 
 
-def _answers_file(path: Path) -> list[dict[str, Any]]:
-    """A JSON list of answer objects, each with a string `id`; anything else is refused before the ledger changes."""
+def _answers_file(path: Path) -> Any:
+    """The parsed content of an answers file; `Ledger.apply_answers` refuses anything but a list of answers."""
     try:
-        items = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
         raise InputError([f"{path.name}: not valid JSON: {error.msg}"]) from error
-    if not isinstance(items, list):
-        raise InputError([f"{path.name}: expected a JSON list of answers"])
-    problems = [f"{path.name}: item {n} needs a string id" for n, item in enumerate(items, start=1)
-                if not isinstance(item, dict) or not isinstance(item.get("id"), str)]
-    if problems:
-        raise InputError(problems)
-    return items
 
 
 def cmd_answer(args: argparse.Namespace) -> int:
     path = Path(args.ledger)
     ledger = Ledger.load(path)
     if args.file:
-        items = _answers_file(Path(args.file))
-        count = ledger.apply_answers(items)
+        count = ledger.apply_answers(_answers_file(Path(args.file)))
     elif args.id:
         _apply_answer(ledger, args.id, " ".join(args.text or []))
         count = 1
