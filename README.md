@@ -403,4 +403,11 @@ used the same model. No different-model review, human scoring or dated pricing w
   predate the current validator.
 - S3 / API Gateway / Lambda / DynamoDB stack (including the ledger table) and local review UI: synthesized and tested
   offline, never deployed.
-- Not built: Step Functions orchestration, human rubric scoring, LICENSE.
+- Not built: Step Functions orchestration, human rubric scoring.
+
+## Documentation and license
+
+[ARCHITECTURE.md](ARCHITECTURE.md) maps the code, [CONTRIBUTING.md](CONTRIBUTING.md) lists the setup and the rules that
+protect the experiment, [docs/threat-model.md](docs/threat-model.md) describes what is untrusted and what the gate does and
+does not catch, and [docs/end-to-end.md](docs/end-to-end.md) walks from Git history to bullets. Released under the
+[MIT License](LICENSE).
