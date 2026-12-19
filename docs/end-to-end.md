@@ -100,6 +100,33 @@ account (an employer's private repository, for example) without permission.
 Without `--provider bedrock` the simulated provider runs. It proves the harness, never quality: its writer repeats one
 lead verb, so a simulated run over a large history can end as `violations` even when the harness works.
 
+### Keep a ledger and answer questions
+
+The commits cannot say everything a strong bullet needs: the result you measured, whether a system is in production or
+a reference implementation, whether work was really yours, or months you spent elsewhere. Add `--ledger` to keep what
+one run learns for the next:
+
+```powershell
+uv run resume-evidence generate ... --ledger private-exports\my-run\ledger.json   # run 1: triage, questions
+uv run resume-evidence questions --ledger private-exports\my-run\ledger.json      # what is pending
+uv run resume-evidence answer --ledger private-exports\my-run\ledger.json         # one line per question
+uv run resume-evidence generate ... --ledger private-exports\my-run\ledger.json   # run 2: uses the answers
+```
+
+- **Triage cache.** The ledger keeps the triage per record, keyed by a hash of what the triage reads, the model, the
+  prompt version and the vacancy. A rerun over an unchanged history makes no triage call; a new or edited record is
+  triaged alone. Records outside the current period keep their entries, so you can add one month at a time.
+- **Questions.** After the triage a shared step (both architectures) reads only the groups it has not seen before and
+  asks only what the evidence leaves unclear: at most two questions per group and 12 per run, each tied to a real record
+  and of one kind: `figure`, `scope`, `attribution` or `period`. A question is never asked twice.
+- **Answers.** In the interactive prompt: empty skips, `no number` closes a figure question, `not mine` removes a pull
+  request and its commits (attribution), `YYYY-MM YYYY-MM` removes a date range (period), anything else is a statement.
+  `--file` takes a JSON list. A figure or scope statement reaches the writing steps and the reviewer only next to its
+  own group, and the gate allows its figures only in bullets that cite that group.
+
+The ledger holds IDs, grades, questions and your answers, never evidence text. Keep it out of version control, like
+the exports.
+
 ## 6. Review the result
 
 `result.json` carries `status`, `output` (skills, summary, bullets with their evidence IDs), `violations`, `warnings`
@@ -113,5 +140,6 @@ findings; it never overrides the gate.
 
 ## Samples
 
-`samples/d1` to `d11` are the evaluation matrix (`evaluate`). `samples/long-history/` is a synthetic export shaped like a
+`samples/d1` to `d12` are the evaluation matrix (`evaluate`); d12 carries scripted candidate answers (`answers` in the
+scenario) of the four kinds. `samples/long-history/` is a synthetic export shaped like a
 real one (about 580 records, full-length pull request and commit text, issues, 34-commit families, no file lists). It is outside the matrix on purpose; regenerate it with `uv run python scripts\make_long_history_sample.py`.
