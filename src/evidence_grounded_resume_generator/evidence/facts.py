@@ -11,12 +11,12 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
+from ..contracts.schemas import ANSWER_KINDS as KINDS
+from ..contracts.schemas import MAX_QUESTION_CHARS
 from .activity import InputError, parse_period
 
-KINDS = ("figure", "scope", "attribution", "period")
 MAX_QUESTIONS_PER_CLUSTER = 2
 MAX_QUESTIONS_PER_RUN = 12
-MAX_QUESTION_CHARS = 300
 MAX_STATEMENT_CHARS = 300
 
 

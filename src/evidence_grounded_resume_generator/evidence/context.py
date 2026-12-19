@@ -8,6 +8,7 @@ import re
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import cached_property
 from typing import Any, Sequence
 
 from .activity import Evidence, InputError, parse_period
@@ -102,16 +103,20 @@ class RunContext:
         """
         clusters = {self.evidence[i].cluster_id for i in ids if i in self.evidence}
         repositories = {self.evidence[i].repository for i in ids if i in self.evidence}
-        repository_of = {r.id: r.repository for r in self.candidates}
         statements = []
         for fact in self.facts:
             if not fact.statement:
                 continue
             anchor = self.evidence.get(fact.anchor_id)
-            if fact.anchor_id in ids or (anchor is not None and anchor.cluster_id in clusters) or (
-                    fact.kind == "scope" and repository_of.get(fact.anchor_id) in repositories):
+            if (anchor is not None and anchor.cluster_id in clusters) or (
+                    fact.kind == "scope" and self._repository_of.get(fact.anchor_id) in repositories):
                 statements.append(fact.statement)
         return statements
+
+    @cached_property
+    def _repository_of(self) -> dict[str, str]:
+        """Repository of every candidate, eligible or not: an ineligible anchor still names its system."""
+        return {r.id: r.repository for r in self.candidates}
 
     def with_triage(self, triage: Triage) -> RunContext:
         """Apply a model's judgments to the candidate records.
@@ -299,7 +304,8 @@ def build_context(
 
     gaps = [fact.period for fact in facts if fact.period]
     disowned = {fact.anchor_id for fact in facts if fact.exclude}
-    in_period = [r for r in records if first <= r.date <= last and not any(a <= r.date <= b for a, b in gaps)]
+    confirmed = [r for r in records if first <= r.date <= last]
+    in_period = [r for r in confirmed if not any(a <= r.date <= b for a, b in gaps)]
     in_range = sorted((r for r in in_period if r.id not in disowned and r.parent_id not in disowned),
                       key=lambda r: (r.date, r.id))
     batches = len(triage_batches(in_range))
@@ -311,7 +317,7 @@ def build_context(
     notes: list[str] = []
     if not in_range:
         notes.append("No activity falls inside the confirmed period.")
-    if gaps and len(in_period) < sum(first <= r.date <= last for r in records):
+    if len(in_period) < len(confirmed):
         notes.append("Records in a date range the candidate excluded from the period were left out.")
     if len(in_range) < len(in_period):
         notes.append(f"{len(in_period) - len(in_range)} record(s) the candidate marked as not their own work were "

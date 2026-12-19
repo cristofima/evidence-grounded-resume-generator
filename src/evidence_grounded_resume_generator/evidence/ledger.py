@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -68,7 +69,16 @@ class Ledger:
         data = {"version": LEDGER_VERSION, "triage": cached, "clarified": sorted(self.clarified),
                 "questions": self.questions}
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+        # Write beside the file, then replace it, so a crash mid-write never leaves the candidate's answers corrupt.
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+        os.replace(temporary, path)
+
+    def question(self, question_id: str) -> dict[str, Any]:
+        found = next((q for q in self.questions if q["id"] == question_id), None)
+        if found is None:
+            raise InputError([f"no question {question_id} in the ledger"])
+        return found
 
     def facts(self) -> tuple[CandidateFact, ...]:
         """Answers that change something: a statement, an exclusion or an excluded period."""
@@ -78,7 +88,7 @@ class Ledger:
     def pending(self) -> list[dict[str, Any]]:
         return [q for q in self.questions if q["status"] == "pending"]
 
-    def prime(self, ctx: RunContext, key: str, ask: bool = True) -> RunContext:
+    def prime(self, ctx: RunContext, key: str) -> RunContext:
         """Give a context the cached triage of its unchanged records and the questions already asked."""
         notes = list(ctx.notes)
         prior, ids = None, frozenset[str]()
@@ -90,9 +100,8 @@ class Ledger:
                          "was triaged again.")
         asked = tuple({"anchorId": q["anchorId"], "kind": q["kind"], "question": q["question"]}
                       for q in self.questions)
-        questions = QuestionRound(asked, frozenset(self.clarified)) if ask else None
-        return replace(ctx, prior_triage=prior, prior_ids=ids if prior else frozenset(), questions=questions,
-                       notes=notes)
+        questions = QuestionRound(asked, frozenset(self.clarified))
+        return replace(ctx, prior_triage=prior, prior_ids=ids, questions=questions, notes=notes)
 
     def record_run(self, ctx: RunContext, key: str, triage: Triage | None, questions: list[dict[str, str]],
                    clarified: list[str]) -> None:
@@ -113,9 +122,7 @@ class Ledger:
     def answer(self, question_id: str, *, text: str = "", skip: bool = False, exclude: bool = False,
                period: list[str] | None = None) -> dict[str, Any]:
         """Record an answer; `text=""` on a figure question means "no number". Validates before changing anything."""
-        question = next((q for q in self.questions if q["id"] == question_id), None)
-        if question is None:
-            raise InputError([f"no question {question_id} in the ledger"])
+        question = self.question(question_id)
         if skip:
             question.update(status="skipped", answer=None)
             return question
