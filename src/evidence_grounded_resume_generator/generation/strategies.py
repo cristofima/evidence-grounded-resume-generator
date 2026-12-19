@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from jsonschema import Draft202012Validator
@@ -102,30 +102,29 @@ def triage_context(meter: Meter, provider: ModelProvider, ctx: RunContext) -> Ru
     return ctx.with_triage(prior.extended(fresh) if prior is not None else fresh)
 
 
-def ask_candidate(meter: Meter, provider: ModelProvider, ctx: RunContext, result: RunResult) -> None:
+def ask_candidate(meter: Meter, provider: ModelProvider, ctx: RunContext,
+                  payload: dict[str, Any]) -> tuple[RunContext, list[dict[str, str]], list[str]]:
     """Shared step after the triage: questions for the candidate about what the evidence leaves unclear.
 
     Runs only when the context carries a question round (a ledger), and only over evidence groups it has not seen
-    before, so an unchanged history costs no call. Code keeps a question only if it names an eligible record. Asking
-    is auxiliary: if the call fails, the run goes on without questions.
+    before, so an unchanged history costs no call. Code keeps a question only if it names an eligible record. Returns
+    the context, the accepted questions and the keys of the groups now seen. Asking is auxiliary: if the call fails,
+    the run goes on without questions and the context carries a note saying so.
     """
     round_ = ctx.questions
-    if round_ is None:
-        return
-    unseen = [c for c in ctx.clusters if c.key not in round_.clarified]
-    if not unseen:
-        return
+    unseen = [c for c in ctx.clusters if round_ is not None and c.key not in round_.clarified]
+    if round_ is None or not unseen:
+        return ctx, [], []
     wanted = {c.id for c in unseen}
-    payload = ctx.payload()
     try:
         reply = _call(meter, provider, ctx, "clarify", {
             "experience": ctx.experience, "focus": ctx.focus, "max_questions": MAX_QUESTIONS_PER_RUN,
             "asked": list(round_.asked), "clusters": [c for c in payload["clusters"] if c["id"] in wanted]})
     except ProviderError:
-        return
+        note = "The call that asks the candidate about unclear evidence failed, so no questions were asked this run."
+        return replace(ctx, notes=[*ctx.notes, note]), [], []
     cluster_of = {i: e.cluster_id for i, e in ctx.evidence.items() if e.cluster_id in wanted}
-    result.questions = accept_questions(reply, cluster_of, round_.asked)
-    result.clarified = [c.key for c in unseen]
+    return ctx, accept_questions(reply, cluster_of, round_.asked), [c.key for c in unseen]
 
 
 def verify_flags(meter: Meter, provider: ModelProvider, ctx: RunContext, triage: Triage) -> Triage:
@@ -193,8 +192,8 @@ def run_single(ctx: RunContext, provider: ModelProvider) -> RunResult:
         result.triage = ctx.triage
         if ctx.status != "ok":
             return _insufficient(result, ctx, started)
-        ask_candidate(result.meter, provider, ctx, result)
         payload = ctx.payload()
+        ctx, result.questions, result.clarified = ask_candidate(result.meter, provider, ctx, payload)
         generation = _call(result.meter, provider, ctx, "single", payload)
         result.first_draft = assemble(generation, ctx)
         report = validate_output(result.first_draft, ctx)
@@ -222,8 +221,8 @@ def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvid
         result.triage = ctx.triage
         if ctx.status != "ok":
             return _insufficient(result, ctx, started)
-        ask_candidate(meter, provider, ctx, result)
         payload = ctx.payload()
+        ctx, result.questions, result.clarified = ask_candidate(meter, provider, ctx, payload)
         analysis = _call(meter, provider, ctx, "analyst", payload)
         valid = ctx.allowed_ids
         analysis["clusters"] = [
