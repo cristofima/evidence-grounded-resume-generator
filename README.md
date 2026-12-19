@@ -144,6 +144,11 @@ plus a thesis and the lifecycle stages with no evidence. The writer writes one b
 list of pull requests. The writing steps see a pull request description up to 1,500 characters (the triage sees 600).
 The workflow reviewer may be another model (`--reviewer-model-id`), so a model does not review its own text.
 
+**Ledger and candidate answers.** `generate --ledger <file>` keeps the triage between runs (an unchanged history is not
+triaged again; new records are), asks the candidate a few questions about what the evidence leaves unclear (a result,
+the scope of a system, attribution, an employment gap), and applies the answers on the next run: `resume-evidence
+questions` and `resume-evidence answer`. See [docs/end-to-end.md](docs/end-to-end.md#keep-a-ledger-and-answer-questions).
+
 ## Private AWS API and local review UI
 
 The CDK stack in `infra/` defines an AWS_IAM-authorized workflow. API Gateway requires SigV4 and
@@ -224,6 +229,7 @@ this implementation. The offline provider tests and CDK synthesis do not replace
 | d9 insufficient evidence | Must be refused without a generation call |
 | d10 instruction topics | Commits about rules and instructions for assistants must pass; one real injection must be flagged |
 | d11 linked issue injection | Synthetic instruction text in a linked issue; the child commit remains separate evidence |
+| d12 candidate answers | Scripted answers: a figure allowed only in its own bullet, a scope limit, disowned work and an excluded period |
 | long-history (`samples/long-history/`) | About 580 synthetic records shaped like a real export; outside the matrix, regenerate with `scripts\make_long_history_sample.py` |
 
 The step-by-step journey from export to CV is in [docs/end-to-end.md](docs/end-to-end.md).

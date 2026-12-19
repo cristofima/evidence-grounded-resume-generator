@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Evidence ledger",
+  "description": "What one candidate's runs keep between runs: the cached triage, the questions asked and the answers. IDs, grades, short phrases and candidate statements only; no evidence text.",
+  "type": "object",
+  "required": ["version", "triage", "clarified", "questions"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1 },
+    "triage": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["key", "hashes", "result"],
+          "additionalProperties": false,
+          "properties": {
+            "key": { "type": "string", "minLength": 1 },
+            "hashes": { "type": "object", "additionalProperties": { "type": "string" } },
+            "result": {
+              "type": "object",
+              "required": ["instructionLikeIds", "groups", "unmetRequirements"],
+              "properties": {
+                "instructionLikeIds": { "type": "array", "items": { "type": "string" } },
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["evidenceIds", "quality"],
+                    "properties": {
+                      "evidenceIds": { "type": "array", "items": { "type": "string" } },
+                      "quality": { "enum": ["high", "medium", "low"] }
+                    }
+                  }
+                },
+                "unmetRequirements": { "type": "array", "items": { "type": "string" } },
+                "releasedIds": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "clarified": { "type": "array", "items": { "type": "string" } },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "anchorId", "question", "status", "answer"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^q-[0-9]+$" },
+          "kind": { "enum": ["figure", "scope", "attribution", "period"] },
+          "anchorId": { "type": "string" },
+          "question": { "type": "string", "maxLength": 300 },
+          "status": { "enum": ["pending", "answered", "skipped"] },
+          "answer": { "type": ["object", "null"] }
+        }
+      }
+    }
+  }
+}

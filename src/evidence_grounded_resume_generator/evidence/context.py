@@ -3,13 +3,16 @@ narrowed by `with_triage`, which decides what a model's judgments are allowed to
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import cached_property
 from typing import Any, Sequence
 
 from .activity import Evidence, InputError, parse_period
+from .facts import CandidateFact, QuestionRound
 from .triage import QUALITY_RANK, Triage
 
 MAX_TRIAGE_RECORDS = 80  # records in one triage call; a reply lists every ID, so it grows with this
@@ -42,6 +45,11 @@ class Cluster:
     def first_date(self) -> date:
         return min(member.date for member in self.members)
 
+    @property
+    def key(self) -> str:
+        """Stable across runs while the group has the same records, unlike the positional `id`."""
+        return hashlib.sha256("\n".join(sorted(m.id for m in self.members)).encode()).hexdigest()[:16]
+
 
 @dataclass
 class RunContext:
@@ -62,6 +70,10 @@ class RunContext:
     max_clusters: int = DEFAULT_MAX_CLUSTERS
     triage: Triage | None = None
     focus: str | None = None
+    facts: tuple[CandidateFact, ...] = ()
+    prior_triage: Triage | None = None  # a cached triage of `prior_ids`, records that did not change since it was made
+    prior_ids: frozenset[str] = frozenset()
+    questions: QuestionRound | None = None  # None: do not ask the candidate anything in this run
 
     @property
     def allowed_ids(self) -> frozenset[str]:
@@ -72,10 +84,39 @@ class RunContext:
         """Meaningful once `with_triage` has run; before that no record is eligible yet."""
         return "ok" if self.clusters else "insufficient_evidence"
 
+    @property
+    def fresh_candidates(self) -> tuple[Evidence, ...]:
+        """Candidates the cached triage does not cover; only these go to a triage call."""
+        return tuple(record for record in self.candidates if record.id not in self.prior_ids)
+
     def triage_payloads(self) -> list[dict[str, Any]]:
-        """One payload per triage call: the candidates split into batches that keep a pull request with its commits."""
+        """One payload per triage call: the fresh candidates split into batches that keep a pull request with its
+        commits."""
         return [{"vacancy": self.vacancy, "records": [record.triage_record() for record in batch]}
-                for batch in triage_batches(self.candidates)]
+                for batch in triage_batches(self.fresh_candidates)]
+
+    def statements_for(self, ids: Sequence[str]) -> list[str]:
+        """Candidate statements that apply to the cited records.
+
+        A figure belongs to one initiative: it applies to the anchor's group. A scope statement describes a whole
+        system, so it applies to every group with a record from the anchor's repository.
+        """
+        clusters = {self.evidence[i].cluster_id for i in ids if i in self.evidence}
+        repositories = {self.evidence[i].repository for i in ids if i in self.evidence}
+        statements = []
+        for fact in self.facts:
+            if not fact.statement:
+                continue
+            anchor = self.evidence.get(fact.anchor_id)
+            if (anchor is not None and anchor.cluster_id in clusters) or (
+                    fact.kind == "scope" and self._repository_of.get(fact.anchor_id) in repositories):
+                statements.append(fact.statement)
+        return statements
+
+    @cached_property
+    def _repository_of(self) -> dict[str, str]:
+        """Repository of every candidate, eligible or not: an ineligible anchor still names its system."""
+        return {r.id: r.repository for r in self.candidates}
 
     def with_triage(self, triage: Triage) -> RunContext:
         """Apply a model's judgments to the candidate records.
@@ -120,20 +161,33 @@ class RunContext:
                        suspicious_ids=frozenset(flagged), notes=notes, triage=triage)
 
     def payload(self) -> dict[str, Any]:
-        return {
+        clusters = []
+        for c in self.clusters:
+            members = [m for m in c.members if m.duplicate_of is None]
+            item: dict[str, Any] = {
+                "id": c.id, "quality": c.quality,
+                "evidence": [m.summary(PR_PAYLOAD_CHARS if m.type == "pull_request" else COMMIT_PAYLOAD_CHARS)
+                             for m in members][:MAX_MEMBERS_IN_PAYLOAD]}
+            statements = self.statements_for([m.id for m in c.members])
+            if statements:  # omitted when empty, so a run without answers sends the same payload as before
+                item["candidateStatements"] = statements
+            clusters.append(item)
+        payload: dict[str, Any] = {
             "experience": self.experience,
             "vacancy": self.vacancy,
             "focus": self.focus,
             "max_bullets": self.max_bullets,
             "user_figures": list(self.user_figures),
             "allowed_evidence_ids": sorted(self.allowed_ids),
-            "clusters": [
-                {"id": c.id, "quality": c.quality,
-                 "evidence": [m.summary(PR_PAYLOAD_CHARS if m.type == "pull_request" else COMMIT_PAYLOAD_CHARS)
-                              for m in c.members if m.duplicate_of is None][:MAX_MEMBERS_IN_PAYLOAD]}
-                for c in self.clusters
-            ],
+            "clusters": clusters,
         }
+        scope = self.scope_statements()
+        if scope:  # the summary spans every system, so it sees every scope limit at once
+            payload["candidate_scope"] = scope
+        return payload
+
+    def scope_statements(self) -> list[str]:
+        return list(dict.fromkeys(f.statement for f in self.facts if f.kind == "scope" and f.statement))
 
 
 def triage_batches(candidates: Sequence[Evidence], size: int = MAX_TRIAGE_RECORDS) -> list[list[Evidence]]:
@@ -231,10 +285,13 @@ def build_context(
     max_bullets: int | None = None,
     max_triage_batches: int = MAX_TRIAGE_BATCHES,
     focus: str | None = None,
+    facts: tuple[CandidateFact, ...] = (),
     nonce: str | None = None,
 ) -> RunContext:
     """Turn a validated upload and user-confirmed facts into the context before any model call.
 
+    Candidate answers apply here: a `period` answer removes a date range from the confirmed period, and an
+    `attribution` answer with `exclude` removes a pull request and its commits (work the candidate did not do).
     The result has no eligible evidence yet: a model's triage of `candidates` goes through `with_triage` first.
     """
     problems = [f"{name} is required" for name, value in (("company", company), ("role", role)) if not value.strip()]
@@ -245,16 +302,26 @@ def build_context(
     if problems:
         raise InputError(problems)
 
-    in_range = sorted((r for r in records if first <= r.date <= last), key=lambda r: (r.date, r.id))
+    gaps = [fact.period for fact in facts if fact.period]
+    disowned = {fact.anchor_id for fact in facts if fact.exclude}
+    confirmed = [r for r in records if first <= r.date <= last]
+    in_period = [r for r in confirmed if not any(a <= r.date <= b for a, b in gaps)]
+    in_range = sorted((r for r in in_period if r.id not in disowned and r.parent_id not in disowned),
+                      key=lambda r: (r.date, r.id))
     batches = len(triage_batches(in_range))
     if batches > max_triage_batches:
         raise InputError([f"{len(in_range)} records fall inside the period and need {batches} triage calls, more than "
                           f"the {max_triage_batches} one run allows; narrow the period, export fewer repositories, or "
                           "raise max_triage_batches in the scenario knowing each call costs tokens"])
-    out_of_range = frozenset(r.id for r in records) - {r.id for r in in_range}
+    out_of_range = frozenset(r.id for r in records) - {r.id for r in in_period}
     notes: list[str] = []
     if not in_range:
         notes.append("No activity falls inside the confirmed period.")
+    if len(in_period) < len(confirmed):
+        notes.append("Records in a date range the candidate excluded from the period were left out.")
+    if len(in_range) < len(in_period):
+        notes.append(f"{len(in_period) - len(in_range)} record(s) the candidate marked as not their own work were "
+                     "left out.")
 
     aliases = frozenset(r.repository.lower() for r in records if len(r.repository) >= 3)
     return RunContext(
@@ -266,4 +333,4 @@ def build_context(
         user_figures=user_figures, max_bullets=ceiling,
         nonce=nonce or uuid.uuid4().hex[:8], notes=notes,
         candidates=tuple(in_range), max_clusters=max_clusters,
-        focus=focus.strip() if focus and focus.strip() else None)
+        focus=focus.strip() if focus and focus.strip() else None, facts=tuple(facts))

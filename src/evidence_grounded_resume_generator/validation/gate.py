@@ -144,6 +144,14 @@ def _haystack(ids: list[str], ctx: RunContext) -> str:
     return " ".join(" ".join(ctx.evidence[i].haystack() for i in ids if i in ctx.evidence).split())
 
 
+def _claim_haystack(ids: list[str], ctx: RunContext) -> str:
+    """What a claim citing `ids` may rest on: the records plus the candidate's statements about their initiatives.
+
+    A figure the candidate confirmed for one initiative is therefore allowed only in bullets that cite it.
+    """
+    return " ".join([_haystack(ids, ctx), *ctx.statements_for(ids)]).lower()
+
+
 def _contains(haystack: str, needle: str) -> bool:
     """Literal match of a lower-cased, whitespace-collapsed needle; a word edge is required only where the needle has one."""
     head = r"(?<![a-z0-9])" if needle[:1].isalnum() else ""
@@ -253,7 +261,7 @@ def validate_output(output: dict[str, Any], ctx: RunContext) -> Report:
             report.violations.append(Issue(
                 "bullet-too-long", f"{len(bullet['text'])} characters, limit {MAX_BULLET_CHARS}; rewrite it in at most "
                 f"{MAX_BULLET_CHARS - 40} by dropping the least important clause and keeping the result", index))
-        haystack = _haystack(ids, ctx)
+        haystack = _claim_haystack(ids, ctx)
         report.violations += _text_issues(bullet["text"], haystack, ctx, index)
         if bullet["confidence"] == "high" and cited and best < QUALITY_RANK["high"]:
             report.warnings.append(Issue("overconfident", "high confidence on medium evidence", index))
@@ -285,7 +293,10 @@ def validate_output(output: dict[str, Any], ctx: RunContext) -> Report:
     if summary:
         if len(ctx.clusters) < 2:
             report.violations.append(Issue("summary-without-evidence", "summary needs at least two evidence groups"))
-        report.violations += _text_issues(summary, everything, ctx, None)
+        # A summary may rest on any record and on scope statements; a confirmed figure belongs to its own group's
+        # bullets only (constraints rule 15), so figure statements do not count here.
+        summary_haystack = " ".join([everything, *ctx.scope_statements()]).lower()
+        report.violations += _text_issues(summary, summary_haystack, ctx, None)
 
     for position, group in enumerate(output["skills"], start=1):
         report.violations += _id_issues(group["evidenceIds"], ctx, None)

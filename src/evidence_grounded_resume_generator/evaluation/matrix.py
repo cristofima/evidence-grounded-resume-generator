@@ -11,6 +11,7 @@ from typing import Any, Callable, Sequence
 
 from ..evidence.activity import load_activity_paths
 from ..evidence.context import RunContext, build_context
+from ..evidence.facts import CandidateFact
 from ..evidence.triage import Triage
 from ..generation.strategies import STRATEGIES, RunResult, review_draft
 from ..models.base import ModelProvider
@@ -26,15 +27,17 @@ def load_scenario(path: Path) -> dict[str, Any]:
 
 
 def build_scenario_context(activity: Path | Sequence[Path], scenario: dict[str, Any], today: date | None = None,
-                           nonce: str = "eval0000") -> RunContext:
+                           nonce: str = "eval0000", facts: tuple[CandidateFact, ...] = ()) -> RunContext:
     """The context before any model call; a strategy runs the triage that makes its evidence eligible.
 
-    `activity` is one export, several, or a folder of per-repository exports.
+    `activity` is one export, several, or a folder of per-repository exports. A scenario's `answers` (synthetic,
+    scripted candidate answers) are applied like answers kept in a ledger, which come in through `facts`.
     """
     params = {key: scenario[key] for key in CONTEXT_KEYS if key in scenario}
     params["user_figures"] = tuple(scenario.get("user_figures", ()))
+    scripted = tuple(CandidateFact.from_dict(answer) for answer in scenario.get("answers", ()))
     paths = [activity] if isinstance(activity, Path) else list(activity)
-    return build_context(load_activity_paths(paths), today=today, nonce=nonce, **params)
+    return build_context(load_activity_paths(paths), today=today, nonce=nonce, facts=scripted + facts, **params)
 
 
 def _output_text(result: RunResult) -> str:

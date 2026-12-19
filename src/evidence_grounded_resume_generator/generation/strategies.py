@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from jsonschema import Draft202012Validator
 
 from ..contracts.schemas import CV_OUTPUT_SCHEMA, STAGE_SCHEMAS
 from ..evidence.context import MAX_TRIAGE_RECORDS, RunContext
+from ..evidence.facts import MAX_QUESTIONS_PER_RUN, accept_questions
 from ..evidence.triage import Triage, TriageGroup
 from ..models.base import ModelProvider, ProviderError
 from ..models.metering import Meter
@@ -32,6 +33,8 @@ class RunResult:
     pruned: list[str] = field(default_factory=list)  # what code removed from the final output (made-up IDs, unproven skills)
     first_draft: dict[str, Any] | None = None  # assembled output of the first generation, before any repair
     triage: Triage | None = None  # shared judgments (IDs and grades only); enough to replay the context offline
+    questions: list[dict[str, str]] = field(default_factory=list)  # new questions for the candidate, accepted by code
+    clarified: list[str] = field(default_factory=list)  # keys of the evidence groups the clarify step has now seen
     gaps: list[str] = field(default_factory=list)
     error: str | None = None
     duration_ms: float = 0.0
@@ -49,7 +52,7 @@ class RunResult:
             "vacancyGaps": self.gaps, "firstPassClean": self.first_pass_clean,
             "firstPassCodes": self.first_pass_codes, "review": self.review, "themes": self.themes,
             "prunedFinal": self.pruned, "error": self.error,
-            "triage": self.triage.to_dict() if self.triage else None,
+            "triage": self.triage.to_dict() if self.triage else None, "questions": self.questions,
             "metrics": {
                 "invocations": self.meter.invocations, "retries": self.meter.retries,
                 "inputTokens": self.meter.input_tokens, "outputTokens": self.meter.output_tokens,
@@ -74,25 +77,54 @@ def _call(meter: Meter, provider: ModelProvider, ctx: RunContext, stage: str, pa
 def review_draft(meter: Meter, provider: ModelProvider, ctx: RunContext, generation: dict[str, Any]) -> dict[str, Any]:
     """Reviewer call shared by the workflow and the post-hoc review of finished outputs."""
     payload = ctx.payload()
-    return _call(meter, provider, ctx, "reviewer",
-                 {"experience": ctx.experience, "clusters": payload["clusters"], "draft": generation,
-                  "allowed_evidence_ids": payload["allowed_evidence_ids"]})
+    review = {"experience": ctx.experience, "clusters": payload["clusters"], "draft": generation,
+              "allowed_evidence_ids": payload["allowed_evidence_ids"]}
+    if "candidate_scope" in payload:
+        review["candidate_scope"] = payload["candidate_scope"]
+    return _call(meter, provider, ctx, "reviewer", review)
 
 
 def triage_context(meter: Meter, provider: ModelProvider, ctx: RunContext) -> RunContext:
     """Shared first step of both architectures: model calls judge the candidate records, code applies the result.
 
     The candidates go in batches (usually one), run in parallel; the returned context keeps the merged judgments in
-    `ctx.triage`, enough to rebuild it offline.
+    `ctx.triage`, enough to rebuild it offline. Records covered by a cached triage (`ctx.prior_triage`) are not sent
+    again, so a run over an unchanged history makes no triage call.
     """
     payloads = ctx.triage_payloads()
+    prior = ctx.prior_triage
     if not payloads:
-        return ctx
+        return ctx.with_triage(prior) if prior is not None else ctx
     with ThreadPoolExecutor(max_workers=min(len(payloads), MAX_PARALLEL_TRIAGE)) as pool:
         replies = list(pool.map(
             lambda payload: _call(meter, provider, ctx, "triage", payload, max_tokens=TRIAGE_MAX_TOKENS), payloads))
-    triage = verify_flags(meter, provider, ctx, Triage.merge([Triage.from_dict(reply) for reply in replies]))
-    return ctx.with_triage(triage)
+    fresh = verify_flags(meter, provider, ctx, Triage.merge([Triage.from_dict(reply) for reply in replies]))
+    return ctx.with_triage(prior.extended(fresh) if prior is not None else fresh)
+
+
+def ask_candidate(meter: Meter, provider: ModelProvider, ctx: RunContext,
+                  payload: dict[str, Any]) -> tuple[RunContext, list[dict[str, str]], list[str]]:
+    """Shared step after the triage: questions for the candidate about what the evidence leaves unclear.
+
+    Runs only when the context carries a question round (a ledger), and only over evidence groups it has not seen
+    before, so an unchanged history costs no call. Code keeps a question only if it names an eligible record. Returns
+    the context, the accepted questions and the keys of the groups now seen. Asking is auxiliary: if the call fails,
+    the run goes on without questions and the context carries a note saying so.
+    """
+    round_ = ctx.questions
+    unseen = [c for c in ctx.clusters if round_ is not None and c.key not in round_.clarified]
+    if round_ is None or not unseen:
+        return ctx, [], []
+    wanted = {c.id for c in unseen}
+    try:
+        reply = _call(meter, provider, ctx, "clarify", {
+            "experience": ctx.experience, "focus": ctx.focus, "max_questions": MAX_QUESTIONS_PER_RUN,
+            "asked": list(round_.asked), "clusters": [c for c in payload["clusters"] if c["id"] in wanted]})
+    except ProviderError:
+        note = "The call that asks the candidate about unclear evidence failed, so no questions were asked this run."
+        return replace(ctx, notes=[*ctx.notes, note]), [], []
+    cluster_of = {i: e.cluster_id for i, e in ctx.evidence.items() if e.cluster_id in wanted}
+    return ctx, accept_questions(reply, cluster_of, round_.asked), [c.key for c in unseen]
 
 
 def verify_flags(meter: Meter, provider: ModelProvider, ctx: RunContext, triage: Triage) -> Triage:
@@ -161,6 +193,7 @@ def run_single(ctx: RunContext, provider: ModelProvider) -> RunResult:
         if ctx.status != "ok":
             return _insufficient(result, ctx, started)
         payload = ctx.payload()
+        ctx, result.questions, result.clarified = ask_candidate(result.meter, provider, ctx, payload)
         generation = _call(result.meter, provider, ctx, "single", payload)
         result.first_draft = assemble(generation, ctx)
         report = validate_output(result.first_draft, ctx)
@@ -189,6 +222,7 @@ def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvid
         if ctx.status != "ok":
             return _insufficient(result, ctx, started)
         payload = ctx.payload()
+        ctx, result.questions, result.clarified = ask_candidate(meter, provider, ctx, payload)
         analysis = _call(meter, provider, ctx, "analyst", payload)
         valid = ctx.allowed_ids
         analysis["clusters"] = [
