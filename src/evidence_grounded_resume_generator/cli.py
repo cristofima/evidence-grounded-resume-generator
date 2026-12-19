@@ -76,7 +76,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
     ctx = build_scenario_context([Path(p) for p in args.activity], scenario,
                                  facts=ledger.facts() if ledger else ())
     provider: ModelProvider = _provider_factory(args)()
-    key = triage_key(provider.model_id, PROMPT_VERSION, ctx.vacancy)
+    key = triage_key(provider.model_id, PROMPT_VERSION, ctx.vacancy) if ledger else ""
     if ledger:
         ctx = ledger.prime(ctx, key)
     if args.reviewer_model_id:
@@ -101,7 +101,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
         print(f"  violation: {issue}")
     if result.error:
         print(f"  error: {result.error}")
-    if ledger and args.ledger:
+    if ledger:
         ledger.record_run(ctx, key, result.triage, result.questions, result.clarified)
         ledger.save(Path(args.ledger))
         print(f"ledger: {len(ctx.prior_ids)} record(s) reused from the saved triage, {len(result.questions)} new "
@@ -109,12 +109,19 @@ def cmd_generate(args: argparse.Namespace) -> int:
     return {"ok": 0, "insufficient_evidence": 3}.get(result.status, 2)
 
 
+def _shown_answer(answer: dict[str, Any] | None) -> str:
+    if answer is None:
+        return ""
+    if answer.get("exclude"):
+        return " -> not the candidate's work"
+    if answer.get("range"):
+        return f" -> excluded {answer['range'][0]} to {answer['range'][1]}"
+    return f" -> {answer.get('text') or 'no number'}"
+
+
 def _print_question(question: dict[str, Any]) -> None:
-    answer = question["answer"]
-    shown = f" -> {answer.get('text') or ('excluded' if answer.get('exclude') else answer.get('range') or 'no number')}" \
-        if answer else ""
     print(f"{question['id']} [{question['kind']}, {question['status']}] about {question['anchorId']}: "
-          f"{question['question']}{shown}")
+          f"{question['question']}{_shown_answer(question['answer'])}")
 
 
 def cmd_questions(args: argparse.Namespace) -> int:
@@ -144,25 +151,40 @@ def _answer_interactively(ledger: Ledger) -> int:
 
 
 def _apply_answer(ledger: Ledger, question_id: str, reply: str) -> None:
-    kind = next((q["kind"] for q in ledger.questions if q["id"] == question_id), "")
+    kind = ledger.question(question_id)["kind"]
     lowered = reply.lower()
     if not reply:
         ledger.answer(question_id, skip=True)
     elif lowered == "no number":
         ledger.answer(question_id)
     elif kind == "attribution" and lowered == "not mine":
-        ledger.answer(question_id, text="not the candidate's work", exclude=True)
+        ledger.answer(question_id, exclude=True)
     elif kind == "period":
         ledger.answer(question_id, period=reply.split()[:2])
     else:
         ledger.answer(question_id, text=reply)
 
 
+def _answers_file(path: Path) -> list[dict[str, Any]]:
+    """A JSON list of answer objects, each with a string `id`; anything else is refused before the ledger changes."""
+    try:
+        items = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise InputError([f"{path.name}: not valid JSON: {error.msg}"]) from error
+    if not isinstance(items, list):
+        raise InputError([f"{path.name}: expected a JSON list of answers"])
+    problems = [f"{path.name}: item {n} needs a string id" for n, item in enumerate(items, start=1)
+                if not isinstance(item, dict) or not isinstance(item.get("id"), str)]
+    if problems:
+        raise InputError(problems)
+    return items
+
+
 def cmd_answer(args: argparse.Namespace) -> int:
     path = Path(args.ledger)
     ledger = Ledger.load(path)
     if args.file:
-        items = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        items = _answers_file(Path(args.file))
         for item in items:
             if item.get("skip"):
                 ledger.answer(item["id"], skip=True)
