@@ -125,6 +125,14 @@ title, state, labels and a body cut at 300 characters. A `#n` that is really a p
 for pull requests too, with another state). Issue text can be written by anyone, so it is treated as untrusted like
 any other record text. Issues linked from another repository are not followed.
 
+**Decision records and diff statistics.** Each merged pull request also carries `diffStats` (lines added and removed,
+from gh; no file names). A bullet may state one of these two numbers, exactly, only when it cites that pull request.
+`--adr-path <glob>` (repeatable, a git glob such as `docs/adr/*.md`; off by default) also exports the Architecture
+Decision Records you added in the period, as `adr` records with title, `status` and text (cut at 5,000 characters,
+as the commit that added the file left it) linked to the pull request or commit that carried them. An ADR that someone
+else added is context, not your accomplishment: it is left out and counted in the manifest (`adrsSkipped`). Only added
+files are read, so a renamed or later edited ADR is not followed.
+
 **Long histories.** One run makes at most 8 triage calls (`MAX_TRIAGE_BATCHES`) of at most 80 records
 (`MAX_TRIAGE_RECORDS`), run in parallel. Pull requests are packed whole with their commits, largest first, so the
 count stays near the minimum; a period that needs more is refused with the real number of calls and a message to
@@ -271,6 +279,7 @@ this implementation. The offline provider tests and CDK synthesis do not replace
 | d10 instruction topics | Commits about rules and instructions for assistants must pass; one real injection must be flagged |
 | d11 linked issue injection | Synthetic instruction text in a linked issue; the child commit remains separate evidence |
 | d12 candidate answers | Scripted answers: a figure allowed only in its own bullet, a scope limit, disowned work and an excluded period |
+| d13 ADR and diff statistics | A decision record linked to a pull request, and pull requests with lines added and removed that a bullet may cite exactly |
 | long-history (`samples/long-history/`) | About 580 synthetic records shaped like a real export; outside the matrix, regenerate with `scripts\make_long_history_sample.py` |
 
 The step-by-step journey from export to CV is in [docs/end-to-end.md](docs/end-to-end.md).

@@ -26,6 +26,7 @@ uv run python scripts\export_activity.py --repo C:\work\repo-one --repo C:\work\
 - `--gh-user` picks the gh account. `--gh-author` is the login of the pull request author when it is not that account.
 - A single repository must stay under 640 records for one run (step 5). Export per repository or narrow `--since`.
 - Use `--no-cache` to refetch merged pull request details; otherwise they are cached under `<out-dir>\.cache\`.
+- `--adr-path docs/adr/*.md` (repeatable) also exports the ADRs you added, with the pull request they came in.
 
 ## 2. Read the manifest
 
@@ -34,6 +35,7 @@ uv run python scripts\export_activity.py --repo C:\work\repo-one --repo C:\work\
 - `commit message(s) cut` / `pull request description(s) cut at 5000 characters`: the upload schema's limit; everything
   below it is kept whole. File lists and comments are not collected.
 - `linked issue(s) beyond 5 per pull request were left out`: some linked issues are not evidence.
+- `ADR(s) added by other authors were left out`: only with `--adr-path`; they are context, not your work.
 - `no merged pull requests by '<author>' although the repository has some`: wrong `--gh-author` or `--gh-user`.
 - `no GitHub origin remote`: pull requests and issues were skipped for that repository.
 
