@@ -88,13 +88,15 @@ def parse_job_request(payload: Any, today: date | None = None) -> JobRequest:
     strategy = payload.get("strategy", "workflow")
     if payload.get("reviewer") and strategy != "workflow":
         raise JobRequestError("invalid_request", "reviewer needs strategy workflow")
-    if "maxBullets" in payload and (problem := bullet_ceiling_problem(payload["maxBullets"])):
+    # 5.0 is a valid JSON integer, and DynamoDB refuses a float, so the counts are stored as int.
+    counts = {key: int(payload[key]) for key in ("maxBullets", "maxTriageBatches") if key in payload}
+    if "maxBullets" in counts and (problem := bullet_ceiling_problem(counts["maxBullets"])):
         raise JobRequestError("invalid_request", problem)
     return JobRequest(company, role, payload["start"], payload["end"], strategy,
                       payload.get("vacancy", "").strip() or None,
                       payload.get("ledgerId"), payload.get("keepLedger"),
-                      payload.get("focus", "").strip() or None, payload.get("maxBullets"),
-                      payload.get("maxTriageBatches"), bool(payload.get("reviewer")))
+                      payload.get("focus", "").strip() or None, counts.get("maxBullets"),
+                      counts.get("maxTriageBatches"), bool(payload.get("reviewer")))
 
 
 def request_from_item(item: dict[str, Any]) -> JobRequest:
@@ -122,9 +124,10 @@ def run_job(activity_json: bytes, request: JobRequest, provider: ModelProvider, 
     """
     records = load_activity(activity_json)
     facts = ledger.facts() if ledger else ()
+    options = context_options(request)
     context = build_context(
         records, company=request.company, role=request.role, start=request.start, end=request.end,
-        vacancy=request.vacancy, today=date.today(), nonce=job_id[:8], facts=facts, **context_options(request))
+        vacancy=request.vacancy, today=date.today(), nonce=job_id[:8], facts=facts, **options)
     key = triage_key(provider.model_id, triage_prompt_hash(), context.vacancy) if ledger else ""
     if ledger:
         context = ledger.prime(context, key)
@@ -136,7 +139,7 @@ def run_job(activity_json: bytes, request: JobRequest, provider: ModelProvider, 
     data["evidence"] = [record.summary() for record in reviewed_context.evidence.values()]
     data["candidateFacts"] = [fact.to_dict() for fact in facts]
     data["options"] = {"focus": context.focus, "maxBullets": context.max_bullets,
-                       "maxTriageBatches": request.max_triage_batches or MAX_TRIAGE_BATCHES}
+                       "maxTriageBatches": options["max_triage_batches"]}
     if reviewer:
         data["reviewerModel"] = reviewer.model_id
     data["exportAllowed"] = bool(result.status == "ok" and result.report and result.report.ok)

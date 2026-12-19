@@ -175,6 +175,8 @@ def test_job_options_are_validated_like_the_local_scenario_and_survive_the_store
     item["maxBullets"], item["maxTriageBatches"] = Decimal(5), Decimal(3)  # DynamoDB hands numbers back as Decimal
     assert request_from_item(item) == request
 
+    whole = parse_job_request({**_job_payload(), "maxBullets": 5.0, "maxTriageBatches": 3.0})
+    assert (type(whole.max_bullets), type(whole.max_triage_batches)) == (int, int)  # a float cannot be stored in DynamoDB
     with pytest.raises(InputError) as local:
         build_context(load_activity(ACTIVITY.read_bytes()), company="c", role="r", start="2026-01", end="2026-03",
                       max_bullets=13)
