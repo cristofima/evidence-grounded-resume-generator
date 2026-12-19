@@ -133,6 +133,16 @@ narrow the period or the repositories, never cut silently. A group shows the wri
 request, listings at gh's 1,000 limit) is reported in the manifest. Commit and pull request descriptions are kept whole
 up to the upload schema's 5,000 characters; file lists and comments are not collected.
 
+**Triage reply budget.** A triage reply lists the record IDs of every group, so it grows with the batch. Each triage and
+verification call gets `TRIAGE_MAX_TOKENS` (12,000) output tokens; a reply cut at the limit is retried once with twice the
+budget, up to `MAX_RETRY_TOKENS` (32,000); a reply still cut ends the run as `error`. The reply format (group membership
+as IDs and a grade) and the batch size (80 records) were kept. Ten live runs of `single` on the synthetic
+`samples/long-history/` (520 records, 7 triage calls per run; gpt-oss-120b, `--reasoning-effort low`, 2026-12-19) ended
+`ok` every time with no cut and no retry: 121k to 163k input tokens, 12k to 21k output tokens and 29 to 54 seconds per
+run. The triage is shared, so the writing architecture does not change this, and the matrix was rerun on both
+architectures at prompt v20. This is one model on one synthetic sample; it does not show that a model with a longer
+reasoning trace, or a denser real history, cannot be cut.
+
 Write a scenario JSON (`company`, `role`, `start`, `end`, optional `vacancy`, `user_figures`, `focus`, `max_bullets`,
 `max_triage_batches`) next to it; see `samples/`. `max_bullets` is a ceiling, not a target (unset: about one per month of
 the period, between 4 and 12): one bullet per distinct accomplishment, nothing merged only to fit, and you choose. `focus` is your own statement of what the product is and which
