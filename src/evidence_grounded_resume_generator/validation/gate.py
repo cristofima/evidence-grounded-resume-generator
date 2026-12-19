@@ -293,7 +293,10 @@ def validate_output(output: dict[str, Any], ctx: RunContext) -> Report:
     if summary:
         if len(ctx.clusters) < 2:
             report.violations.append(Issue("summary-without-evidence", "summary needs at least two evidence groups"))
-        report.violations += _text_issues(summary, _claim_haystack(sorted(ctx.allowed_ids), ctx), ctx, None)
+        # A summary may rest on any record and on scope statements; a confirmed figure belongs to its own group's
+        # bullets only (constraints rule 15), so figure statements do not count here.
+        summary_haystack = " ".join([everything, *ctx.scope_statements()]).lower()
+        report.violations += _text_issues(summary, summary_haystack, ctx, None)
 
     for position, group in enumerate(output["skills"], start=1):
         report.violations += _id_issues(group["evidenceIds"], ctx, None)
