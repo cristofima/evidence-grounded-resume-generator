@@ -247,6 +247,8 @@ def _adr_records(run: Runner, repo: Path, alias: str, options: Options, by_sha: 
     mine = added_files(run, repo, options.authors, options.since, options.until, options.adr_paths)
     everyone = added_files(run, repo, [], options.since, options.until, options.adr_paths)
     owned = {(f.sha, f.path) for f in mine}
+    if not everyone:
+        report.warnings.append("no file added in the period matches --adr-path; use / in the glob, ** to cross folders")
     report.adrs_skipped = sum((f.sha, f.path) not in owned for f in everyone)
     if report.adrs_skipped:
         report.warnings.append(f"{report.adrs_skipped} ADR(s) added by other authors were left out")

@@ -1,7 +1,11 @@
 import json
+import os
+import shutil
+import subprocess
 
 import pytest
 
+from evidence_grounded_resume_generator.collection.adr import glob_regex, parse_adr
 from evidence_grounded_resume_generator.collection.export import (MAX_ISSUES_PER_PR, alias_name, assign_alias, main)
 from evidence_grounded_resume_generator.collection.git import CollectionError, find_repos
 from evidence_grounded_resume_generator.evidence.activity import load_activity_paths
@@ -40,9 +44,9 @@ class FakeShell:
         if args[1] == "show":
             sha, path = args[2].split(":", 1)
             return next(a["text"] for a in repo["adrs"] if a["sha"] * 40 == sha and a["path"] == path)
-        if "--diff-filter=A" in args:
+        if "--name-status" in args:
             wanted_mine = any(a.startswith("--author=") for a in args)
-            return "".join(f"\x1e{a['sha'] * 40}\x1f{a['date']}\n\n{a['path']}\n" for a in repo.get("adrs", [])
+            return "".join(f"\x1e{a['sha'] * 40}\x1f{a['date']}\nA\0{a['path']}\0" for a in repo.get("adrs", [])
                            if a["mine"] or not wanted_mine)
         return "".join(f"\x1e{c['sha']}\x1f{c['date']}\x1f{c['subject']}\x1f{c['body']}\x1d\n" for c in repo["commits"])
 
@@ -170,7 +174,6 @@ def test_adrs_are_exported_linked_to_their_pull_request_and_foreign_ones_are_lef
     assert (report["adrs"], report["adrsSkipped"]) == (2, 1)
     assert any("1 ADR(s) added by other authors" in w for w in report["warnings"])
     assert len(load_activity_paths([out])) == len(found)
-    assert any(a[:2] == ["git", "log"] and ":(glob)docs/adr/*.md" in a for a in shell.calls)
 
 
 def test_no_adr_is_collected_unless_a_path_is_given(tmp_path):
@@ -178,7 +181,7 @@ def test_no_adr_is_collected_unless_a_path_is_given(tmp_path):
     shell = FakeShell({"api": api_repo(adrs=[adr("a", "docs/adr/0001-queue.md")])})
     _, out = export(tmp_path, shell)
     assert not any(r["type"] == "adr" for r in records(out).values())
-    assert not any("--diff-filter=A" in call for call in shell.calls)
+    assert not any("--name-status" in call for call in shell.calls)
 
 
 def test_a_commit_message_over_the_schema_limit_is_cut_and_reported(tmp_path):
@@ -363,3 +366,63 @@ def test_a_failing_repository_is_reported_and_the_others_still_export(tmp_path):
 def test_main_needs_a_root_or_a_repo(args):
     with pytest.raises(SystemExit):
         main(args)
+
+
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
+
+def run_git(repo, who, *args):
+    env = {**os.environ, "GIT_AUTHOR_NAME": who, "GIT_AUTHOR_EMAIL": f"{who.lower()}@example.invalid",
+           "GIT_COMMITTER_NAME": who, "GIT_COMMITTER_EMAIL": f"{who.lower()}@example.invalid"}
+    subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+
+
+def write(repo, path, text):
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8", newline="\n")
+
+
+@needs_git
+def test_a_moved_file_and_a_foreign_adr_never_count_as_the_users_work_in_a_real_repository(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_git(repo, "Me", "init", "-q")
+    write(repo, "notes/moved.md", "# Their note\n\nStatus: Accepted\n")
+    write(repo, "docs/adr/0003-theirs.md", "# Theirs\n")
+    run_git(repo, "Other", "add", ".")
+    run_git(repo, "Other", "commit", "-q", "-m", "other adds notes")
+    run_git(repo, "Me", "mv", "notes/moved.md", "docs/adr/0004-moved.md")
+    write(repo, "docs/adr/0001 mine.md", "# Mine\n\nStatus: Accepted\n")
+    write(repo, "docs/adr/0002-caf\u00e9.md", "# Caf\u00e9\n")
+    run_git(repo, "Me", "add", ".")
+    run_git(repo, "Me", "commit", "-q", "-m", "me moves one file and adds two")
+
+    out = tmp_path / "out"
+    code = main(["--repo", str(repo), "--since", "2020-01-01", "--author", "me@example.invalid",
+                 "--adr-path", "docs\\adr\\*.md", "--out-dir", str(out)])
+    titles = sorted(r["title"] for r in records(out).values() if r["type"] == "adr")
+    report = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["repositories"][0]
+    assert code == 0
+    assert titles == ["Caf\u00e9", "Mine"]  # the moved file is not an addition; accents and spaces survive
+    assert (report["adrs"], report["adrsSkipped"]) == (2, 1)  # only the other author's added file is counted
+
+
+def test_an_adr_glob_that_matches_nothing_is_reported(tmp_path):
+    make_repos(tmp_path / "work", "api")
+    shell = FakeShell({"api": api_repo(adrs=[adr("a", "docs/adr/0001-queue.md")])})
+    _, out = export(tmp_path, shell, "--adr-path", "decisions/*.md")
+    report = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["repositories"][0]
+    assert report["adrs"] == 0 and any("matches --adr-path" in w or "no file added" in w for w in report["warnings"])
+
+
+def test_adr_globs_keep_single_stars_in_a_folder_and_double_stars_across_folders():
+    inside, across = glob_regex("docs/adr/*.md"), glob_regex("docs/**/*.md")
+    assert inside.fullmatch("docs/adr/0001.md") and not inside.fullmatch("docs/adr/sub/0001.md")
+    assert across.fullmatch("docs/adr/sub/0001.md") and across.fullmatch("docs/0001.md")
+    assert not inside.fullmatch("docs/adr/0001.txt")
+
+
+def test_a_comment_inside_a_code_block_is_not_the_adr_title():
+    text = "```bash\n# install first\n```\n# Use a managed queue\n\nStatus: Accepted\n"
+    assert parse_adr("docs/adr/0001-queue.md", text) == ("Use a managed queue", "Accepted")

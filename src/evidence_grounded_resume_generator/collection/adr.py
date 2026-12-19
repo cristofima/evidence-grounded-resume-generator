@@ -22,26 +22,63 @@ class AddedFile:
     path: str
 
 
+def glob_regex(pattern: str) -> re.Pattern[str]:
+    """A git-style glob: `*` and `?` stay inside a folder, `**` crosses folders."""
+    parts: list[str] = []
+    index = 0
+    while index < len(pattern):
+        if pattern.startswith("**/", index):
+            parts.append("(?:.*/)?")
+            index += 3
+        elif pattern.startswith("**", index):
+            parts.append(".*")
+            index += 2
+        elif pattern[index] == "*":
+            parts.append("[^/]*")
+            index += 1
+        elif pattern[index] == "?":
+            parts.append("[^/]")
+            index += 1
+        else:
+            parts.append(re.escape(pattern[index]))
+            index += 1
+    return re.compile("".join(parts))
+
+
 def added_files(run: Runner, repo: Path, authors: list[str], since: str, until: str | None,
                 patterns: list[str]) -> list[AddedFile]:
-    """Files matching the git glob `patterns` that a commit added in the period; `authors` empty means any author."""
-    cmd = ["git", "log", "--no-merges", "--diff-filter=A", "--name-only", f"--since={since}",
-           "--pretty=format:%x1e%H%x1f%aI"]
+    """Files matching the globs that a commit added in the period; `authors` empty means any author.
+
+    The whole tree is listed and matched here, because a pathspec would hide the source of a rename and make a
+    moved file look newly added. Renames and copies are not additions, so they are skipped.
+    """
+    cmd = ["git", "-c", "core.quotepath=false", "log", "--no-merges", "-z", "--name-status", "-M",
+           f"--since={since}", "--pretty=format:%x1e%H%x1f%aI"]
     cmd += [f"--author={author}" for author in authors]
     if until:
         cmd.append(f"--until={until}")
-    cmd += ["--", *(f":(glob){pattern}" for pattern in patterns)]
     try:
         output = run(cmd, repo, None)
     except CollectionError as error:
         if "does not have any commits yet" in str(error):
             return []
         raise
+    matchers = [glob_regex(pattern.replace("\\", "/")) for pattern in patterns]
     found = []
     for chunk in output.split("\x1e")[1:]:
-        head, *paths = chunk.splitlines()
+        head, _, rest = chunk.partition("\n")
         sha, when = head.split("\x1f")[:2]
-        found += [AddedFile(sha, when[:10], path.strip()) for path in paths if path.strip()]
+        tokens = iter(rest.split("\0"))
+        for status in tokens:
+            if status.startswith(("R", "C")):
+                next(tokens, None)
+                next(tokens, None)
+            elif status == "A":
+                path = next(tokens, "")
+                if any(matcher.fullmatch(path) for matcher in matchers):
+                    found.append(AddedFile(sha, when[:10], path))
+            elif status:
+                next(tokens, None)
     return found
 
 
@@ -51,9 +88,18 @@ def read_added(run: Runner, repo: Path, file: AddedFile) -> str:
 
 
 def parse_adr(path: str, text: str) -> tuple[str, str]:
-    """Title (first top-level heading, else the file name) and status (a `Status:` line or a Status section)."""
-    lines = text.splitlines()
-    heading = next((line[2:].strip() for line in lines if line.startswith("# ")), "")
+    """Title (first top-level heading outside code blocks, else the file name) and status.
+
+    The status is a `Status:` line or the first line of a Status section.
+    """
+    lines, fenced, heading = [], False, ""
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced:
+            lines.append(line)
+            if not heading and line.startswith("# "):
+                heading = line[2:].strip()
     title = heading or re.sub(r"[-_]+", " ", Path(path).stem).strip() or "Architecture decision"
     status = ""
     for index, line in enumerate(lines[:60]):
