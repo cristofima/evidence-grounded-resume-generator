@@ -94,6 +94,8 @@ def _caller(event: dict[str, Any]) -> str:
 
 def _create_job(event: dict[str, Any]) -> dict[str, Any]:
     request = parse_job_request(_request_body(event))
+    if request.reviewer and not os.environ.get("BEDROCK_REVIEWER_MODEL_ID"):
+        raise JobRequestError("reviewer_not_configured")
     job_id = uuid.uuid4().hex
     bucket = os.environ["UPLOAD_BUCKET"]
     key = f"uploads/{job_id}/activity.json"
@@ -191,7 +193,7 @@ def api_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         return _response(404, {"error": "route_not_found"})
     except JobRequestError as error:
         status = 413 if error.code == "request_too_large" else 400
-        return _response(status, {"error": error.code})
+        return _response(status, {"error": error.code, **({"detail": error.detail} if error.detail else {})})
 
 
 def _set_job_status(job_id: str, status: str, *, error_code: str | None = None,
@@ -236,11 +238,14 @@ def _process_claimed_upload(job_id: str) -> None:
         except InputError:
             _set_job_status(job_id, "REJECTED", error_code="invalid_ledger")
             return
+    reviewer_id = os.environ.get("BEDROCK_REVIEWER_MODEL_ID")
     try:
         result = run_job(body, request, BedrockProvider(
             os.environ["BEDROCK_MODEL_ID"], region=os.environ.get("AWS_REGION", "us-east-1"),
             extra_fields=json.loads(os.environ.get("BEDROCK_EXTRA_FIELDS", "{}"))), job_id,
-            stored.ledger if stored else None)
+            stored.ledger if stored else None,
+            BedrockProvider(reviewer_id, region=os.environ.get("AWS_REGION", "us-east-1"))
+            if request.reviewer and reviewer_id else None)
     except InputError:
         _set_job_status(job_id, "REJECTED", error_code="invalid_activity")
         return
