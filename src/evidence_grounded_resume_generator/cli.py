@@ -15,7 +15,7 @@ from .evaluation.matrix import (acceptance, build_scenario_context, evaluate, lo
 from .evaluation.runinfo import build_run_info, now
 from .evidence.activity import InputError, load_activity_paths
 from .evidence.ledger import Ledger, triage_key
-from .generation.prompts import PROMPT_VERSION
+from .generation.prompts import triage_prompt_hash
 from .generation.strategies import STRATEGIES, run_workflow
 from .markdown import to_markdown as cv_markdown
 from .models.base import ModelProvider
@@ -76,8 +76,10 @@ def cmd_generate(args: argparse.Namespace) -> int:
     ctx = build_scenario_context([Path(p) for p in args.activity], scenario,
                                  facts=ledger.facts() if ledger else ())
     provider: ModelProvider = _provider_factory(args)()
-    key = triage_key(provider.model_id, PROMPT_VERSION, ctx.vacancy) if ledger else ""
+    key = triage_key(provider.model_id, triage_prompt_hash(), ctx.vacancy) if ledger else ""
     if ledger:
+        if ledger.upgraded_from:
+            print(f"ledger: upgraded from version {ledger.upgraded_from}; answers kept, the triage is made again")
         ctx = ledger.prime(ctx, key)
     if args.reviewer_model_id:
         if args.strategy != "workflow" or args.provider != "bedrock":
@@ -102,9 +104,11 @@ def cmd_generate(args: argparse.Namespace) -> int:
     if result.error:
         print(f"  error: {result.error}")
     if ledger:
-        ledger.record_run(ctx, key, result.triage, result.questions, result.clarified)
+        known = len(ledger.themes)
+        ledger.record_run(ctx, key, result.triage, result.questions, result.clarified, result.ledger_themes)
         ledger.save(Path(args.ledger))
-        print(f"ledger: {len(ctx.prior_ids)} record(s) reused from the saved triage, {len(result.questions)} new "
+        print(f"ledger: {len(ctx.prior_ids)} record(s) reused from the saved triage, "
+              f"{len(ledger.themes) - known} new theme(s) of {len(ledger.themes)}, {len(result.questions)} new "
               f"question(s), {len(ledger.pending())} pending; answer with: resume-evidence answer --ledger {args.ledger}")
     return {"ok": 0, "insufficient_evidence": 3}.get(result.status, 2)
 

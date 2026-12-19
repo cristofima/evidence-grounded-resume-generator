@@ -1,15 +1,22 @@
 import json
+from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
 from conftest import SAMPLES, TODAY, raw_context, triaged
 from evidence_grounded_resume_generator.cli import main
-from evidence_grounded_resume_generator.contracts.schemas import ANSWER_KINDS, LEDGER_SCHEMA, MAX_QUESTION_CHARS
+from evidence_grounded_resume_generator.contracts.schemas import (ANSWER_KINDS, LEDGER_SCHEMA, MAX_QUESTION_CHARS,
+                                                                  MAX_THEME_TEXT, STAGE_THEMES)
 from evidence_grounded_resume_generator.evaluation.matrix import build_scenario_context, load_scenario
 from evidence_grounded_resume_generator.evidence.activity import InputError
+from evidence_grounded_resume_generator.evidence.context import group_key
 from evidence_grounded_resume_generator.evidence.facts import CandidateFact, accept_questions
 from evidence_grounded_resume_generator.evidence.ledger import Ledger, record_hash, triage_key
-from evidence_grounded_resume_generator.generation.prompts import PROMPT_VERSION
+from evidence_grounded_resume_generator.evidence.themes import (Theme, accept_assignments, apply_assignments,
+                                                                carry_over)
+from evidence_grounded_resume_generator.generation import prompts
+from evidence_grounded_resume_generator.generation.prompts import triage_prompt_hash
 from evidence_grounded_resume_generator.generation.strategies import run_single, run_workflow
 from evidence_grounded_resume_generator.models.base import ProviderError
 from evidence_grounded_resume_generator.models.simulated import SimulatedProvider
@@ -35,7 +42,7 @@ class Recorder(SimulatedProvider):
 
 
 def _key(ctx) -> str:
-    return triage_key(SimulatedProvider().model_id, PROMPT_VERSION, ctx.vacancy)
+    return triage_key(SimulatedProvider().model_id, triage_prompt_hash(), ctx.vacancy)
 
 
 def _run_with_ledger(ledger: Ledger, name: str, run=run_single, **overrides):
@@ -43,7 +50,7 @@ def _run_with_ledger(ledger: Ledger, name: str, run=run_single, **overrides):
     ctx = ledger.prime(ctx, _key(ctx))
     provider = Recorder()
     result = run(ctx, provider)
-    ledger.record_run(ctx, _key(ctx), result.triage, result.questions, result.clarified)
+    ledger.record_run(ctx, _key(ctx), result.triage, result.questions, result.clarified, result.ledger_themes)
     return result, provider
 
 
@@ -156,7 +163,7 @@ def test_another_model_or_prompt_version_invalidates_the_saved_triage():
     ledger = Ledger()
     _run_with_ledger(ledger, "d1-clear-initiative")
     ctx = raw_context("d1-clear-initiative")
-    primed = ledger.prime(ctx, triage_key("other-model", PROMPT_VERSION, ctx.vacancy))
+    primed = ledger.prime(ctx, triage_key("other-model", triage_prompt_hash(), ctx.vacancy))
     assert primed.prior_triage is None and any("triaged again" in note for note in primed.notes)
 
 
@@ -180,7 +187,8 @@ def test_both_architectures_ask_the_same_questions():
 def test_without_a_ledger_nothing_is_asked():
     provider = Recorder()
     run_single(raw_context("d1-clear-initiative"), provider)
-    assert "clarify" not in provider.stages()
+    assert "clarify" not in provider.stages() and "themes" not in provider.stages()
+    assert all("themeId" not in user for _, user in provider.calls)
 
 
 @pytest.mark.parametrize("run", STRATEGIES)
@@ -220,7 +228,8 @@ def test_ledger_round_trips_and_refuses_a_corrupt_file(tmp_path):
     ledger.save(path)
     loaded = Ledger.load(path)
     assert loaded.triage == ledger.triage and loaded.questions == ledger.questions and loaded.hashes == ledger.hashes
-    path.write_text(json.dumps({"version": 2, "triage": None, "clarified": [], "questions": []}), encoding="utf-8")
+    assert loaded.themes == ledger.themes and loaded.themes and loaded.clarified == ledger.clarified
+    path.write_text(json.dumps({"version": 3, "triage": None, "themes": [], "clarified": [], "questions": []}), encoding="utf-8")
     with pytest.raises(InputError):
         Ledger.load(path)
     assert not list(tmp_path.glob("*.tmp"))
@@ -229,6 +238,9 @@ def test_ledger_round_trips_and_refuses_a_corrupt_file(tmp_path):
 def test_the_ledger_schema_matches_the_code_limits():
     item = LEDGER_SCHEMA["properties"]["questions"]["items"]["properties"]
     assert tuple(item["kind"]["enum"]) == ANSWER_KINDS and item["question"]["maxLength"] == MAX_QUESTION_CHARS
+    theme = LEDGER_SCHEMA["properties"]["themes"]["items"]["properties"]
+    assert theme["name"]["maxLength"] == theme["system"]["maxLength"] == MAX_THEME_TEXT
+    assert tuple(theme["stage"]["enum"]) == STAGE_THEMES
 
 
 @pytest.mark.parametrize("content", ["not json", '{"id": "q-1"}', '[{"text": "no id"}]', '["q-1"]'])
@@ -290,3 +302,130 @@ def test_scenario_answers_and_ledger_facts_combine():
     extra = (CandidateFact.from_dict({"kind": "attribution", "anchorId": "pr-550", "exclude": True}),)
     ctx = build_scenario_context(SAMPLES / f"{D12}.activity.json", scenario, TODAY, facts=extra)
     assert "pr-550" not in {r.id for r in ctx.candidates} and len(ctx.facts) == 5
+
+
+LONG = SAMPLES / "long-history"
+
+
+def _long_history_run(ledger: Ledger, end: str, run):
+    scenario = load_scenario(LONG / "long-history.scenario.json")
+    scenario["end"] = end
+    ctx = build_scenario_context(LONG / "long-history.activity.json", scenario, date(2026, 12, 18))
+    ctx = ledger.prime(ctx, _key(ctx))
+    provider = Recorder()
+    result = run(ctx, provider)
+    ledger.record_run(ctx, _key(ctx), result.triage, result.questions, result.clarified, result.ledger_themes)
+    return result, provider
+
+
+@pytest.mark.parametrize("run", STRATEGIES)
+def test_a_theme_that_spans_months_keeps_its_id_across_incremental_runs(run):
+    ledger = Ledger()
+    _long_history_run(ledger, "2026-04", run)
+    billing = next(t for t in ledger.themes if t.name == "the billing service")
+    assert "pr-repo-alpha-410" in billing.evidence_ids  # opened in April
+
+    result, provider = _long_history_run(ledger, "2026-05", run)
+    sent = {stage: [user for s, user in provider.calls if s == stage] for stage in ("triage", "themes")}
+    assert sent["triage"] and all('"pr-repo-alpha-410"' not in user for user in sent["triage"])
+    assert len(sent["themes"]) == 1 and '"pr-repo-alpha-410"' not in sent["themes"][0]
+    after = [t for t in ledger.themes if t.name == "the billing service"]
+    assert [t.id for t in after] == [billing.id]
+    assert {"pr-repo-alpha-410", "pr-repo-alpha-429"} <= set(after[0].evidence_ids)  # April and May
+    writing = [user for stage, user in provider.calls if stage in ("single", "writer")]
+    assert f'"themeId": "{billing.id}"' in writing[0]
+    # the simulator's wording may trip the gate on this sample (repeated lead verb); the themes are what matter here
+    assert result.error is None and len(result.bullet_themes) == len(result.output["experience"]["bullets"])
+    assert all(result.bullet_themes)
+
+
+def test_a_new_triage_keeps_the_themes_without_asking_the_model():
+    ledger = Ledger()
+    _run_with_ledger(ledger, "d1-clear-initiative")
+    before = [t.to_dict() for t in ledger.themes]
+    ledger.key = "made-with-older-triage-prompts"
+    _, provider = _run_with_ledger(ledger, "d1-clear-initiative")
+    assert "triage" in provider.stages() and "themes" not in provider.stages()
+    assert [t.to_dict() for t in ledger.themes] == before
+
+
+def test_code_places_a_regrouped_group_by_most_of_its_records_and_moves_them():
+    themes = [Theme("t-1", "Invoices", "a REST API", "build", ("a", "b")),
+              Theme("t-2", "Exports", "a REST API", "build", ("c",))]
+    regrouped = SimpleNamespace(id="cl-001", members=[SimpleNamespace(id=i) for i in ("a", "b", "c", "d")])
+    unknown = SimpleNamespace(id="cl-002", members=[SimpleNamespace(id="e")])
+    assigned, unplaced = carry_over([regrouped, unknown], themes)  # type: ignore[list-item]
+    assert assigned == {"cl-001": "t-1"} and unplaced == [unknown]
+    updated = apply_assignments(themes, [regrouped], assigned)  # type: ignore[list-item]
+    assert updated[0].evidence_ids == ("a", "b", "c", "d") and updated[1].evidence_ids == ()
+    # the emptied theme keeps its number, so a new theme never reuses it
+    reply = {"assignments": [{"clusterId": "cl-002", "themeId": "new-1"}],
+             "newThemes": [{"id": "new-1", "name": "Reports", "system": "a REST API", "stage": "build"}]}
+    assert accept_assignments(reply, [unknown], updated)[1][0].id == "t-3"  # type: ignore[list-item]
+
+
+def test_code_keeps_only_theme_assignments_it_can_verify():
+    themes = [Theme("t-1", "Invoices", "a REST API", "build"), Theme("t-2", "Exports", "a REST API", "build")]
+    clusters = [SimpleNamespace(id=f"cl-00{n}") for n in range(1, 5)]
+    reply = {"assignments": [
+        {"clusterId": "cl-001", "themeId": "t-1"},
+        {"clusterId": "cl-001", "themeId": "new-1"},  # repeated group
+        {"clusterId": "cl-002", "themeId": "new-1"},
+        {"clusterId": "cl-003", "themeId": "new-1"},
+        {"clusterId": "cl-004", "themeId": "t-9"},  # unknown theme
+        {"clusterId": "cl-099", "themeId": "t-2"},  # unknown group
+    ], "newThemes": [
+        {"id": "new-1", "name": "Credit notes " + "x" * 80, "system": "a REST API", "stage": "build"},
+        {"id": "new-2", "name": "Never used", "system": "a REST API", "stage": "build"},
+        {"id": "t-1", "name": "Clash with a known ID", "system": "", "stage": "build"},
+    ]}
+    assigned, created = accept_assignments(reply, clusters, themes)  # type: ignore[arg-type]
+    assert assigned == {"cl-001": "t-1", "cl-002": "t-3", "cl-003": "t-3"}
+    assert [t.id for t in created] == ["t-3"] and created[0].name == "Credit notes"  # cut at a word, within MAX_THEME_TEXT
+
+
+@pytest.mark.parametrize("run", STRATEGIES)
+def test_a_failed_themes_call_is_noted_and_the_run_goes_on(run):
+    class FailingThemes(Recorder):
+        def invoke(self, **kwargs):
+            if kwargs["stage"] == "themes":
+                raise ProviderError("Bedrock call failed in stage 'themes': ThrottlingException")
+            return super().invoke(**kwargs)
+
+    ledger = Ledger()
+    ctx = raw_context("d1-clear-initiative")
+    ctx = ledger.prime(ctx, _key(ctx))
+    result = run(ctx, FailingThemes())
+    ledger.record_run(ctx, _key(ctx), result.triage, result.questions, result.clarified, result.ledger_themes)
+    assert result.status == "ok" and ledger.themes == [] and all(ids == [] for ids in result.bullet_themes)
+    assert any("could not be placed in a theme" in w for w in result.output["warnings"])
+
+
+def test_the_triage_cache_survives_a_change_to_the_writing_rules(monkeypatch):
+    before = triage_prompt_hash()
+    original = prompts._read
+
+    def edited(target: str):
+        return lambda name: original(name) + (" One more rule." if name == target else "")
+
+    monkeypatch.setattr(prompts, "_read", edited("constraints"))
+    assert triage_prompt_hash() == before and "One more rule." in prompts.system_for("writer")
+    monkeypatch.setattr(prompts, "_read", edited("triage"))
+    assert triage_prompt_hash() != before
+
+
+def test_a_version_1_ledger_is_upgraded_keeping_the_answers():
+    ledger = Ledger()
+    _run_with_ledger(ledger, "d1-clear-initiative")
+    ledger.answer(ledger.pending()[0]["id"], text="Cut review time from 2 days to 4 hours.")
+    data = ledger.to_dict()
+    first = data["triage"]["result"]["groups"][0]["evidenceIds"]
+    old = {"version": 1, "triage": data["triage"], "clarified": [group_key(first), "0123456789abcdef"],
+           "questions": data["questions"]}
+    upgraded = Ledger.from_dict(old)
+    assert upgraded.upgraded_from == 1 and upgraded.triage is None and upgraded.themes == []
+    assert upgraded.questions == ledger.questions and upgraded.facts() == ledger.facts()
+    assert upgraded.clarified == set(first)
+    assert Ledger.from_dict(upgraded.to_dict()).upgraded_from is None
+    with pytest.raises(InputError):
+        Ledger.from_dict({"version": 1})

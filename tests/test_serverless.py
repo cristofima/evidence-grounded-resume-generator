@@ -9,17 +9,22 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError
 
+from conftest import raw_context
 from evidence_grounded_resume_generator.evidence.activity import load_activity
 from evidence_grounded_resume_generator.evidence.context import build_context
 from evidence_grounded_resume_generator.evaluation.matrix import load_scenario
+from evidence_grounded_resume_generator.evidence.ledger import Ledger
 from evidence_grounded_resume_generator.generation.strategies import STRATEGIES
 from evidence_grounded_resume_generator.models.simulated import SimulatedProvider
 from evidence_grounded_resume_generator.serverless import handlers
+from evidence_grounded_resume_generator.serverless import ledger_store
 from evidence_grounded_resume_generator.serverless.jobs import (
     JobRequestError,
     parse_job_request,
     run_job,
 )
+from evidence_grounded_resume_generator.serverless.ledger_store import (LedgerConflict, LedgerStore, LedgerStoreError,
+                                                                         StoredLedger)
 
 ROOT = Path(__file__).resolve().parent.parent
 ACTIVITY = ROOT / "samples" / "d1-clear-initiative.activity.json"
@@ -310,3 +315,247 @@ def test_export_route_withholds_markdown_when_edited_content_fails_the_gate(
     assert body["exportAllowed"] is False
     assert any("unsupported-figure" in issue for issue in body["violations"])
     assert "markdown" not in body
+
+
+class FakeDynamoClient:
+    """The low-level DynamoDB calls the ledger store makes, over typed items kept in memory."""
+
+    def __init__(self, unprocessed_once: int = 0) -> None:
+        self.items: dict[tuple[str, str], dict[str, Any]] = {}
+        self.unprocessed_once = unprocessed_once
+        self.batch_calls = 0
+        self.hide_on_query = 0  # items a query leaves out, as when a save deletes them mid-read
+        self.fail_writes = False
+
+    @staticmethod
+    def _key(key: dict[str, Any]) -> tuple[str, str]:
+        return key["ledgerId"]["S"], key["item"]["S"]
+
+    def get_item(self, *, TableName: str, Key: dict[str, Any], ConsistentRead: bool) -> dict[str, Any]:
+        item = self.items.get(self._key(Key))
+        return {"Item": dict(item)} if item else {}
+
+    def put_item(self, *, TableName: str, Item: dict[str, Any], ConditionExpression: str,
+                 ExpressionAttributeNames: dict[str, str] | None = None,
+                 ExpressionAttributeValues: dict[str, Any] | None = None) -> None:
+        current = self.items.get(self._key(Item))
+        if ConditionExpression == "attribute_not_exists(ledgerId)":
+            failed = current is not None
+        else:
+            failed = current is None or current["revision"] != (ExpressionAttributeValues or {})[":read"]
+        if failed:
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
+        self.items[self._key(Item)] = Item
+
+    def get_paginator(self, name: str) -> Any:
+        client = self
+
+        class Paginator:
+            def paginate(self, **kwargs: Any) -> list[dict[str, Any]]:
+                values = kwargs["ExpressionAttributeValues"]
+                found = [item for (pk, sk), item in sorted(client.items.items())
+                         if pk == values[":id"]["S"] and sk.startswith(values[":prefix"]["S"])]
+                if client.hide_on_query:
+                    found, client.hide_on_query = found[1:], client.hide_on_query - 1
+                return [{"Items": found[start:start + 2]} for start in range(0, len(found), 2)] or [{"Items": []}]
+
+        return Paginator()
+
+    def batch_write_item(self, *, RequestItems: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+        self.batch_calls += 1
+        if self.fail_writes:
+            raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "BatchWriteItem")
+        (table, requests), = RequestItems.items()
+        assert len(requests) <= 25
+        held, requests = requests[:self.unprocessed_once], requests[self.unprocessed_once:]
+        self.unprocessed_once = 0
+        for request in requests:
+            if "PutRequest" in request:
+                item = request["PutRequest"]["Item"]
+                self.items[self._key(item)] = item
+            else:
+                self.items.pop(self._key(request["DeleteRequest"]["Key"]), None)
+        return {"UnprocessedItems": {table: held} if held else {}}
+
+
+def _d1_ledger() -> Ledger:
+    ledger = Ledger()
+    ctx = ledger.prime(raw_context("d1-clear-initiative"), "simulated|key|vacancy")
+    result = STRATEGIES["single"](ctx, SimulatedProvider())
+    ledger.record_run(ctx, "simulated|key|vacancy", result.triage, result.questions, result.clarified,
+                      result.ledger_themes)
+    return ledger
+
+
+def test_the_ledger_round_trips_through_dynamodb_in_chunks_and_drops_the_old_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ledger_store, "CHUNK_CHARS", 50)
+    client, ledger = FakeDynamoClient(), _d1_ledger()
+    store = LedgerStore(client, "ledgers", sleep=lambda _: None)
+    assert store.load("candidate-1") == StoredLedger(Ledger(), None, False)
+
+    assert store.save("candidate-1", ledger, None, expires_at=1_900_000_000) == 1
+    stored = store.load("candidate-1")
+    loaded, revision = stored.ledger, stored.revision
+    assert revision == 1 and loaded.to_dict() == ledger.to_dict() and stored.kept is False
+    assert sum("triage#" in sk for _, sk in client.items) > 1
+    assert all(item["expiresAt"] == {"N": "1900000000"} for item in client.items.values())
+
+    loaded.answer(loaded.pending()[0]["id"], skip=True)
+    assert store.save("candidate-1", loaded, revision, expires_at=None) == 2
+    assert all(sk == "META" or sk.startswith("r00000002-") for _, sk in client.items)
+    assert all("expiresAt" not in item for item in client.items.values())
+    assert store.load("candidate-1").ledger.to_dict() == loaded.to_dict() and store.load("candidate-1").kept
+
+
+def test_a_concurrent_ledger_save_is_refused_without_touching_the_winner() -> None:
+    client = FakeDynamoClient()
+    store = LedgerStore(client, "ledgers", sleep=lambda _: None)
+    store.save("candidate-1", _d1_ledger(), None, None)
+    revision = store.load("candidate-1").revision
+    first, second = store.load("candidate-1").ledger, store.load("candidate-1").ledger
+    first.answer(first.pending()[0]["id"], skip=True)
+    store.save("candidate-1", first, revision, None)
+    winner = {sk for _, sk in client.items}
+    with pytest.raises(LedgerConflict):
+        store.save("candidate-1", second, revision, None)
+    assert {sk for _, sk in client.items} == winner  # the loser removed its own items and no other
+    assert store.load("candidate-1").ledger.to_dict() == first.to_dict()
+
+
+def test_unprocessed_ledger_writes_are_resent_with_backoff() -> None:
+    client, waits = FakeDynamoClient(unprocessed_once=3), []
+    LedgerStore(client, "ledgers", sleep=waits.append).save("candidate-1", _d1_ledger(), None, None)
+    assert waits == [0.05] and client.batch_calls >= 2
+    assert LedgerStore(client, "ledgers").load("candidate-1").revision == 1
+
+
+def test_job_request_accepts_only_a_safe_ledger_id() -> None:
+    request = parse_job_request({**_job_payload(), "ledgerId": "candidate-1", "keepLedger": True})
+    assert request.ledger_id == "candidate-1" and request.keep_ledger is True
+    for bad in ("Candidate", "../x", "", "a" * 65):
+        with pytest.raises(JobRequestError, match="invalid_request"):
+            parse_job_request({**_job_payload(), "ledgerId": bad})
+
+
+def test_jobs_with_a_ledger_reuse_the_triage_and_export_with_the_confirmed_answers(
+    aws_fakes: tuple[FakeTable, FakeS3, list[str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table, s3_client, _ = aws_fakes
+    client = FakeDynamoClient()
+    store = LedgerStore(client, "ledgers", sleep=lambda _: None)
+    monkeypatch.setattr(handlers, "_ledger_store", lambda: store)
+    s3_client.upload = ACTIVITY.read_bytes()
+
+    def run() -> dict[str, Any]:
+        created = handlers.api_handler(_create_event({**_job_payload(), "ledgerId": "candidate-1"}), None)
+        job_id = json.loads(created["body"])["jobId"]
+        handlers.process_upload_handler(
+            {"Records": [{"s3": {"object": {"key": f"uploads/{job_id}/activity.json"}}}]}, None)
+        return {"jobId": job_id, **json.loads(s3_client.objects[table.item["resultKey"]]["Body"])}
+
+    first = run()
+    assert first["ledger"]["saved"] is True and first["ledger"]["pendingQuestions"]
+    assert "triage" in first["metrics"]["latencyMsByStage"]
+    assert all("expiresAt" in item for item in client.items.values())
+
+    partition = f"{handlers._caller({})}#candidate-1"
+    stored = store.load(partition)
+    stored.ledger.answer(stored.ledger.pending()[0]["id"], text="Cut review time from 2 days to 4 hours.")
+    store.save(partition, stored.ledger, stored.revision, None)
+
+    second = run()
+    assert "triage" not in second["metrics"]["latencyMsByStage"] and second["candidateFacts"]
+    assert any("4 hours" in bullet["text"] for bullet in second["output"]["experience"]["bullets"])
+    response = handlers.api_handler({
+        "httpMethod": "POST", "resource": "/jobs/{jobId}/export", "pathParameters": {"jobId": second["jobId"]},
+        "body": json.dumps({"output": second["output"]})}, None)
+    assert response["statusCode"] == 200 and "4 hours" in json.loads(response["body"])["markdown"]
+
+
+def _ledger_job(table: FakeTable, s3_client: FakeS3, extra: dict[str, Any], caller: str = "") -> dict[str, Any]:
+    event = _create_event({**_job_payload(), "ledgerId": "candidate-1", **extra})
+    if caller:
+        event["requestContext"] = {"identity": {"userArn": caller}}
+    job_id = json.loads(handlers.api_handler(event, None)["body"])["jobId"]
+    handlers.process_upload_handler({"Records": [{"s3": {"object": {"key": f"uploads/{job_id}/activity.json"}}}]}, None)
+    result = json.loads(s3_client.objects.get(table.item.get("resultKey", ""), {"Body": "{}"})["Body"])
+    return {**result, "jobStatus": table.item["status"], "errorCode": table.item.get("errorCode")}
+
+
+@pytest.fixture
+def ledger_fakes(aws_fakes: tuple[FakeTable, FakeS3, list[str]], monkeypatch: pytest.MonkeyPatch) -> Any:
+    table, s3_client, invoked = aws_fakes
+    client = FakeDynamoClient()
+    monkeypatch.setattr(handlers, "_ledger_store", lambda: LedgerStore(client, "ledgers", sleep=lambda _: None))
+    s3_client.upload = ACTIVITY.read_bytes()
+    return table, s3_client, client, invoked
+
+
+def test_a_read_that_races_a_save_is_read_again_and_refused_if_it_keeps_racing() -> None:
+    client = FakeDynamoClient()
+    store = LedgerStore(client, "ledgers", sleep=lambda _: None)
+    store.save("candidate-1", _d1_ledger(), None, None)
+    client.hide_on_query = 1
+    assert store.load("candidate-1").ledger.to_dict() == _d1_ledger().to_dict()
+    client.hide_on_query = 99
+    with pytest.raises(LedgerStoreError):
+        store.load("candidate-1")
+
+
+def test_an_expired_ledger_is_read_as_empty_and_replaced() -> None:
+    client = FakeDynamoClient()
+    LedgerStore(client, "ledgers").save("candidate-1", _d1_ledger(), None, expires_at=100)
+    later = LedgerStore(client, "ledgers", now=lambda: 200.0)
+    stored = later.load("candidate-1")
+    assert stored.ledger == Ledger() and stored.revision == 1 and not stored.kept
+    later.save("candidate-1", stored.ledger, stored.revision, None)
+    assert later.load("candidate-1").ledger == Ledger()
+
+
+def test_an_item_too_large_for_dynamodb_is_refused_before_anything_is_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ledger_store, "MAX_ITEM_BYTES", 200)
+    client = FakeDynamoClient()
+    with pytest.raises(LedgerStoreError):
+        LedgerStore(client, "ledgers").save("candidate-1", _d1_ledger(), None, None)
+    assert client.items == {}
+
+
+def test_a_kept_ledger_stays_kept_until_a_job_says_otherwise(ledger_fakes: Any) -> None:
+    table, s3_client, client, _ = ledger_fakes
+    assert _ledger_job(table, s3_client, {"keepLedger": True})["ledger"]["kept"] is True
+    assert _ledger_job(table, s3_client, {})["ledger"]["kept"] is True
+    assert all("expiresAt" not in item for item in client.items.values())
+    assert _ledger_job(table, s3_client, {"keepLedger": False})["ledger"]["kept"] is False
+    assert all("expiresAt" in item for item in client.items.values())
+
+
+def test_the_same_ledger_id_of_another_caller_names_another_ledger(ledger_fakes: Any) -> None:
+    table, s3_client, client, _ = ledger_fakes
+    first = _ledger_job(table, s3_client, {}, caller="arn:aws:iam::111111111111:user/one")
+    other = _ledger_job(table, s3_client, {}, caller="arn:aws:iam::111111111111:user/two")
+    assert "triage" in first["metrics"]["latencyMsByStage"] and "triage" in other["metrics"]["latencyMsByStage"]
+    assert other["candidateFacts"] == [] and len({pk for pk, _ in client.items}) == 2
+
+
+def test_a_ledger_that_cannot_be_stored_is_reported_without_running_the_job_again(ledger_fakes: Any) -> None:
+    table, s3_client, client, invoked = ledger_fakes
+    client.fail_writes = True
+    result = _ledger_job(table, s3_client, {})
+    assert result["jobStatus"] == "SUCCEEDED" and result["ledger"] == {"saved": False, "error": "ledger_store_error"}
+    assert invoked == ["invoked"]
+
+
+def test_a_corrupt_stored_ledger_rejects_the_job_as_an_invalid_ledger(ledger_fakes: Any) -> None:
+    table, s3_client, client, invoked = ledger_fakes
+    partition = f"{handlers._caller({})}#candidate-1"
+    for sort_key, data in (("META", None), ("r00000001-abc#triage#000000", "{not json")):
+        item = {"ledgerId": {"S": partition}, "item": {"S": sort_key}}
+        item |= ({"version": {"N": "2"}, "revision": {"N": "1"}, "token": {"S": "abc"}, "items": {"N": "1"}}
+                 if data is None else {"data": {"S": data}})
+        client.items[(partition, sort_key)] = item
+    result = _ledger_job(table, s3_client, {})
+    assert result["jobStatus"] == "REJECTED" and result["errorCode"] == "invalid_ledger" and invoked == []

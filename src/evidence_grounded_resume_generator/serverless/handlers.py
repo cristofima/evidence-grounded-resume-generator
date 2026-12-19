@@ -4,27 +4,33 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
 import uuid
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any
 from urllib.parse import unquote_plus
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from ..evidence.activity import InputError, MAX_BYTES
+from ..evidence.facts import CandidateFact
 from ..models.bedrock import BedrockProvider
 from .jobs import (
     JOB_TTL_SECONDS,
     JobRequestError,
     job_item,
     parse_job_request,
+    request_from_item,
     run_job,
     validate_edited_output,
 )
+from .ledger_store import LedgerConflict, LedgerStore, LedgerStoreError
 
 MAX_JOB_BODY_BYTES = 16 * 1024
 MAX_EXPORT_BODY_BYTES = 64 * 1024
@@ -38,6 +44,16 @@ UPLOAD_KEY = re.compile(r"^uploads/([0-9a-f]{32})/activity\.json$")
 
 def _table() -> Any:
     return boto3.resource("dynamodb").Table(os.environ["JOBS_TABLE_NAME"])
+
+
+@lru_cache(maxsize=1)
+def _dynamodb_client() -> Any:
+    """One client per Lambda environment, reused by warm invocations; standard retries with backoff."""
+    return boto3.client("dynamodb", config=Config(retries={"mode": "standard", "max_attempts": 5}))
+
+
+def _ledger_store() -> LedgerStore:
+    return LedgerStore(_dynamodb_client(), os.environ["LEDGER_TABLE_NAME"])
 
 
 def _s3_client() -> Any:
@@ -69,6 +85,13 @@ def _request_body(event: dict[str, Any], max_bytes: int = MAX_JOB_BODY_BYTES) ->
     return payload
 
 
+def _caller(event: dict[str, Any]) -> str:
+    """A short, stable name for the IAM caller API Gateway authenticated; it scopes the ledgers a job may use."""
+    identity = (event.get("requestContext") or {}).get("identity") or {}
+    arn = identity.get("userArn") or identity.get("caller") or "local"
+    return hashlib.sha256(str(arn).encode("utf-8")).hexdigest()[:16]
+
+
 def _create_job(event: dict[str, Any]) -> dict[str, Any]:
     request = parse_job_request(_request_body(event))
     job_id = uuid.uuid4().hex
@@ -87,7 +110,7 @@ def _create_job(event: dict[str, Any]) -> dict[str, Any]:
     )
     now = datetime.now(timezone.utc)
     _table().put_item(Item=job_item(
-        job_id, request, now.isoformat(), int(now.timestamp()) + JOB_TTL_SECONDS))
+        job_id, request, now.isoformat(), int(now.timestamp()) + JOB_TTL_SECONDS, _caller(event)))
     return _response(201, {
         "jobId": job_id,
         "status": "WAITING_FOR_UPLOAD",
@@ -145,18 +168,12 @@ def _export_job(event: dict[str, Any]) -> dict[str, Any]:
     if len(activity) > MAX_BYTES:
         return _response(422, {"error": "invalid_activity"})
 
-    request = parse_job_request({
-        "company": item["company"],
-        "role": item["role"],
-        "start": item["start"],
-        "end": item["end"],
-        "strategy": item["strategy"],
-        **({"vacancy": item["vacancy"]} if item.get("vacancy") else {}),
-    })
+    request = request_from_item(item)
     triage = result.get("triage")
     if triage is not None and not isinstance(triage, dict):
         raise ValueError("stored triage must be an object")
-    validation = validate_edited_output(activity, request, triage, payload["output"], job_id)
+    facts = tuple(CandidateFact.from_dict(fact) for fact in result.get("candidateFacts", []))
+    validation = validate_edited_output(activity, request, triage, payload["output"], job_id, facts)
     return _response(200 if validation["exportAllowed"] else 422, validation)
 
 
@@ -208,21 +225,37 @@ def _process_claimed_upload(job_id: str) -> None:
     if not item:
         _set_job_status(job_id, "FAILED", error_code="job_not_found")
         return
+    request = request_from_item(item)
+    store, stored = None, None
+    # A ledger belongs to the caller who created the job; another caller's identical ID names another ledger.
+    partition = f"{item.get('ledgerOwner', 'local')}#{request.ledger_id}"
+    if request.ledger_id:
+        store = _ledger_store()
+        try:
+            stored = store.load(partition)
+        except InputError:
+            _set_job_status(job_id, "REJECTED", error_code="invalid_ledger")
+            return
     try:
-        request = parse_job_request({
-            "company": item["company"],
-            "role": item["role"],
-            "start": item["start"],
-            "end": item["end"],
-            "strategy": item["strategy"],
-            **({"vacancy": item["vacancy"]} if item.get("vacancy") else {}),
-        })
         result = run_job(body, request, BedrockProvider(
             os.environ["BEDROCK_MODEL_ID"], region=os.environ.get("AWS_REGION", "us-east-1"),
-            extra_fields=json.loads(os.environ.get("BEDROCK_EXTRA_FIELDS", "{}"))), job_id)
+            extra_fields=json.loads(os.environ.get("BEDROCK_EXTRA_FIELDS", "{}"))), job_id,
+            stored.ledger if stored else None)
     except InputError:
         _set_job_status(job_id, "REJECTED", error_code="invalid_activity")
         return
+    if store and stored:
+        kept = stored.kept if request.keep_ledger is None else request.keep_ledger
+        expires_at = None if kept else int(datetime.now(timezone.utc).timestamp()) + JOB_TTL_SECONDS
+        # The generation is done; a ledger that cannot be stored is reported, never a reason to run it again.
+        try:
+            store.save(partition, stored.ledger, stored.revision, expires_at)
+            result["ledger"] = {"saved": True, "kept": kept, "themes": len(stored.ledger.themes),
+                                "pendingQuestions": len(stored.ledger.pending())}
+        except LedgerConflict:
+            result["ledger"] = {"saved": False, "error": "ledger_conflict"}
+        except (LedgerStoreError, ClientError):
+            result["ledger"] = {"saved": False, "error": "ledger_store_error"}
 
     result_key = f"{RESULT_PREFIX}/{job_id}.json"
     _s3_client().put_object(

@@ -12,6 +12,7 @@ from jsonschema import Draft202012Validator
 from ..contracts.schemas import CV_OUTPUT_SCHEMA, STAGE_SCHEMAS
 from ..evidence.context import MAX_TRIAGE_RECORDS, RunContext
 from ..evidence.facts import MAX_QUESTIONS_PER_RUN, accept_questions
+from ..evidence.themes import Theme, accept_assignments, apply_assignments, carry_over
 from ..evidence.triage import Triage, TriageGroup
 from ..models.base import ModelProvider, ProviderError
 from ..models.metering import Meter
@@ -34,7 +35,9 @@ class RunResult:
     first_draft: dict[str, Any] | None = None  # assembled output of the first generation, before any repair
     triage: Triage | None = None  # shared judgments (IDs and grades only); enough to replay the context offline
     questions: list[dict[str, str]] = field(default_factory=list)  # new questions for the candidate, accepted by code
-    clarified: list[str] = field(default_factory=list)  # keys of the evidence groups the clarify step has now seen
+    clarified: list[str] = field(default_factory=list)  # record IDs the clarify step has now seen
+    ledger_themes: tuple[Theme, ...] | None = None  # every theme after this run's themes step; None without a ledger
+    bullet_themes: list[list[str]] = field(default_factory=list)  # theme IDs each final bullet cites
     gaps: list[str] = field(default_factory=list)
     error: str | None = None
     duration_ms: float = 0.0
@@ -53,6 +56,8 @@ class RunResult:
             "firstPassCodes": self.first_pass_codes, "review": self.review, "themes": self.themes,
             "prunedFinal": self.pruned, "error": self.error,
             "triage": self.triage.to_dict() if self.triage else None, "questions": self.questions,
+            "ledgerThemes": [t.to_dict() for t in self.ledger_themes] if self.ledger_themes is not None else None,
+            "bulletThemes": self.bullet_themes,
             "metrics": {
                 "invocations": self.meter.invocations, "retries": self.meter.retries,
                 "inputTokens": self.meter.input_tokens, "outputTokens": self.meter.output_tokens,
@@ -106,13 +111,14 @@ def ask_candidate(meter: Meter, provider: ModelProvider, ctx: RunContext,
                   payload: dict[str, Any]) -> tuple[RunContext, list[dict[str, str]], list[str]]:
     """Shared step after the triage: questions for the candidate about what the evidence leaves unclear.
 
-    Runs only when the context carries a question round (a ledger), and only over evidence groups it has not seen
-    before, so an unchanged history costs no call. Code keeps a question only if it names an eligible record. Returns
-    the context, the accepted questions and the keys of the groups now seen. Asking is auxiliary: if the call fails,
+    Runs only when the context carries a question round (a ledger), and only over evidence groups with a record it has
+    not seen before, so an unchanged history costs no call. Code keeps a question only if it names an eligible record.
+    Returns the context, the accepted questions and the record IDs now seen. Asking is auxiliary: if the call fails,
     the run goes on without questions and the context carries a note saying so.
     """
     round_ = ctx.questions
-    unseen = [c for c in ctx.clusters if round_ is not None and c.key not in round_.clarified]
+    unseen = [c for c in ctx.clusters
+              if round_ is not None and any(m.id not in round_.clarified for m in c.members)]
     if round_ is None or not unseen:
         return ctx, [], []
     wanted = {c.id for c in unseen}
@@ -124,7 +130,35 @@ def ask_candidate(meter: Meter, provider: ModelProvider, ctx: RunContext,
         note = "The call that asks the candidate about unclear evidence failed, so no questions were asked this run."
         return replace(ctx, notes=[*ctx.notes, note]), [], []
     cluster_of = {i: e.cluster_id for i, e in ctx.evidence.items() if e.cluster_id in wanted}
-    return ctx, accept_questions(reply, cluster_of, round_.asked), [c.key for c in unseen]
+    return ctx, accept_questions(reply, cluster_of, round_.asked), sorted({m.id for c in unseen for m in c.members})
+
+
+def assign_themes(meter: Meter, provider: ModelProvider, ctx: RunContext) -> RunContext:
+    """Shared step after the triage: give every eligible group a theme whose ID lasts across runs.
+
+    Only with a ledger. Code places each group that has a record of a known theme; one call places the rest, so an
+    unchanged history costs no call. The context returned carries the updated themes and the group-to-theme map. If the
+    call fails or leaves a group out, that group stays unthemed this run with a note, and is placed in a later run.
+    """
+    if ctx.themes is None:
+        return ctx
+    assigned, unplaced = carry_over(ctx.clusters, ctx.themes)
+    themes, notes = ctx.themes, list(ctx.notes)
+    if unplaced:
+        wanted = {c.id for c in unplaced}
+        try:
+            reply = _call(meter, provider, ctx, "themes", {
+                "focus": ctx.focus, "themes": [t.brief() for t in themes if t.evidence_ids],
+                "clusters": [c for c in ctx.payload()["clusters"] if c["id"] in wanted]})
+            placed, created = accept_assignments(reply, unplaced, themes)
+            assigned, themes = assigned | placed, (*themes, *created)
+            missing = len(wanted - set(placed))
+        except ProviderError:
+            missing = len(wanted)
+        if missing:
+            notes.append(f"{missing} evidence group(s) could not be placed in a theme this run; a later run will "
+                         "try again.")
+    return replace(ctx, themes=apply_assignments(themes, ctx.clusters, assigned), theme_of=assigned, notes=notes)
 
 
 def verify_flags(meter: Meter, provider: ModelProvider, ctx: RunContext, triage: Triage) -> Triage:
@@ -169,6 +203,8 @@ def _finish(result: RunResult, ctx: RunContext, started: float, generation: dict
         output = prune_unproven_skills(prune_unknown_citations(output, ctx), ctx)
         result.pruned = output["warnings"][before:]
     result.output = output
+    if ctx.themes is not None:
+        result.bullet_themes = ctx.bullet_themes(output)
     result.report = validate_output(result.output, ctx)
     result.status = "ok" if result.report.ok else "violations"
     result.gaps = list(result.triage.unmet_requirements) if result.triage else []
@@ -192,6 +228,8 @@ def run_single(ctx: RunContext, provider: ModelProvider) -> RunResult:
         result.triage = ctx.triage
         if ctx.status != "ok":
             return _insufficient(result, ctx, started)
+        ctx = assign_themes(result.meter, provider, ctx)
+        result.ledger_themes = ctx.themes
         payload = ctx.payload()
         ctx, result.questions, result.clarified = ask_candidate(result.meter, provider, ctx, payload)
         generation = _call(result.meter, provider, ctx, "single", payload)
@@ -221,6 +259,8 @@ def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvid
         result.triage = ctx.triage
         if ctx.status != "ok":
             return _insufficient(result, ctx, started)
+        ctx = assign_themes(meter, provider, ctx)
+        result.ledger_themes = ctx.themes
         payload = ctx.payload()
         ctx, result.questions, result.clarified = ask_candidate(meter, provider, ctx, payload)
         analysis = _call(meter, provider, ctx, "analyst", payload)

@@ -33,6 +33,7 @@ GENERATION_SCHEMA = _obj({
     "warnings": {"type": "array", "items": {"type": "string"}},
 })
 
+STAGE_THEMES = ("design", "build", "evaluate", "deploy", "operate", "other")
 CLUSTERS_SCHEMA = _obj({
     "thesis": {"type": "string"},
     "stagesWithoutEvidence": {"type": "array", "items": {"enum": ["design", "build", "evaluate", "deploy", "operate"]}},
@@ -40,7 +41,7 @@ CLUSTERS_SCHEMA = _obj({
         "id": {"type": "string"},
         "theme": {"type": "string"},
         "system": {"type": "string"},
-        "stage": {"enum": ["design", "build", "evaluate", "deploy", "operate", "other"]},
+        "stage": {"enum": list(STAGE_THEMES)},
         "outcome": {"type": "string"},
         "summary": {"type": "string"},
         "evidenceIds": _IDS,
@@ -87,9 +88,25 @@ CLARIFY_SCHEMA = _obj({
     })},
 })
 
+# Which theme each new evidence group continues; code keeps only known group and theme IDs (`evidence.themes`).
+MAX_THEME_TEXT = 60  # also the ledger schema's maxLength for a theme's name and system, which a test keeps equal
+THEMES_SCHEMA = _obj({
+    "assignments": {"type": "array", "items": _obj({
+        "clusterId": {"type": "string"},
+        "themeId": {"type": "string"},
+    })},
+    "newThemes": {"type": "array", "items": _obj({
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "system": {"type": "string"},
+        "stage": {"enum": list(STAGE_THEMES)},
+    })},
+})
+
 STAGE_SCHEMAS = {
     "triage": TRIAGE_SCHEMA,
     "verify": TRIAGE_SCHEMA,
+    "themes": THEMES_SCHEMA,
     "clarify": CLARIFY_SCHEMA,
     "single": GENERATION_SCHEMA,
     "analyst": CLUSTERS_SCHEMA,

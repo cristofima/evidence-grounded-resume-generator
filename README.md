@@ -18,6 +18,8 @@ activity files (one per repository) -> validate -> filter by confirmed period
      every commit with its pull request
   -> verification (only when something was flagged): a second call sees just the flagged records and
      keeps a flag only if it confirms it; records it clears are grouped and returned to the evidence
+  -> with a ledger only (shared by both architectures): stable themes (code keeps known themes, one call
+     places only new groups) and questions for the candidate about new groups
   -> model (single call | theme analyst, skills + relevance, writer, reviewer)
   -> assemble (employer, role and dates come from the user, not the model)
   -> deterministic gate -> Markdown export
@@ -145,9 +147,10 @@ list of pull requests. The writing steps see a pull request description up to 1,
 The workflow reviewer may be another model (`--reviewer-model-id`), so a model does not review its own text.
 
 **Ledger and candidate answers.** `generate --ledger <file>` keeps the triage between runs (an unchanged history is not
-triaged again; new records are), asks the candidate a few questions about what the evidence leaves unclear (a result,
-the scope of a system, attribution, an employment gap), and applies the answers on the next run: `resume-evidence
-questions` and `resume-evidence answer`. See [docs/end-to-end.md](docs/end-to-end.md#keep-a-ledger-and-answer-questions).
+triaged again; new records are), keeps themes with stable IDs so an initiative keeps its ID as new months arrive, asks
+the candidate a few questions about what the evidence leaves unclear (a result, the scope of a system, attribution, an
+employment gap), and applies the answers on the next run: `resume-evidence questions` and `resume-evidence answer`.
+See [docs/end-to-end.md](docs/end-to-end.md#keep-a-ledger-and-answer-questions).
 
 ## Private AWS API and local review UI
 
@@ -174,12 +177,22 @@ sequenceDiagram
     API Gateway->>Local proxy: gate findings + Markdown only when allowed
 ```
 
-`POST /jobs` accepts `company`, `role`, `start`, `end`, and optional `strategy` and `vacancy`. Upload the activity JSON
+`POST /jobs` accepts `company`, `role`, `start`, `end`, and optional `strategy`, `vacancy`, `ledgerId` and
+`keepLedger`. Upload the activity JSON
 using the returned presigned POST fields. `GET /jobs/{jobId}` returns status and, when available, a result URL valid for
 60 seconds. Uploads are limited to 5 MB. S3 objects and DynamoDB jobs are configured for seven-day expiration. The
 processor retries transient failures up to three invocations, then records a generic failure code; prompts, evidence
 and generated text are not written to application logs. `POST /jobs/{jobId}/export` rebuilds the evidence context and
 reruns the deterministic gate over the edited output. It returns Markdown only when the gate passes.
+
+A job with a `ledgerId` uses the same evidence ledger as the CLI, kept in a DynamoDB table that only the processor can
+read and write: the cached triage, the themes and the candidate's answers. A ledger ID is scoped to the IAM caller who
+created the job, so another caller's identical ID names another ledger. The ledger is split into items of one save
+under its partition key and switched by a conditional write, so a concurrent save is refused and reported in the job
+result (`ledger.error = ledger_conflict`) instead of overwriting another; a read that races a save is read again. It
+expires seven days after its last save, like the jobs, unless a job sets `keepLedger`; it then stays kept until a job
+sets `keepLedger` to `false`. A ledger that cannot be stored is reported (`ledger_store_error`) without running the
+job again. Answering questions through the API is not built yet (#28).
 
 To run the local review UI against a deployed stack, configure the API URL and the AWS profile that has permission to
 invoke it:
@@ -349,5 +362,6 @@ used the same model. No different-model review, human scoring or dated pricing w
 - Offline pipeline, validator, both architectures, evaluation matrix and exporter: implemented and tested.
 - Bedrock provider: live runs include the v7 matrix and the targeted d11 check above; earlier Claude Haiku 4.5 results
   predate the current validator.
-- Not built: S3 / API Gateway / Lambda / DynamoDB infrastructure, review UI, Step Functions orchestration, human
-  rubric scoring, LICENSE.
+- S3 / API Gateway / Lambda / DynamoDB stack (including the ledger table) and local review UI: synthesized and tested
+  offline, never deployed.
+- Not built: Step Functions orchestration, human rubric scoring, LICENSE.

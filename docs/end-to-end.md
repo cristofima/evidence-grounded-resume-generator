@@ -78,8 +78,8 @@ What the app does after the export:
 4. **Themes and writing**: `single` does everything in one call; `workflow` runs the theme analyst (groups of several
    pull requests become one accomplishment, with its system, stage, decision and result, plus a thesis and the
    lifecycle stages with no evidence), skills, relevance, writer and reviewer as fixed steps (`--reviewer-model-id`
-   makes the reviewer another model). Both share the constraints prompt and the gate. The themes are saved in
-   `result.json` under `themes`.
+   makes the reviewer another model). Both share the constraints prompt and the gate. The analyst's themes are saved in
+   `result.json` under `themes`; with `--ledger`, the stable themes of the ledger come first (see below).
 5. **Gate** (`validation/gate.py`): deterministic checks. Every bullet and skill must cite real evidence IDs; no figure,
    company, URL or hash the evidence does not contain; no dash connectors, banned cliches or repeated lead verbs. One
    repair attempt is allowed.
@@ -113,19 +113,27 @@ uv run resume-evidence answer --ledger private-exports\my-run\ledger.json       
 uv run resume-evidence generate ... --ledger private-exports\my-run\ledger.json   # run 2: uses the answers
 ```
 
-- **Triage cache.** The ledger keeps the triage per record, keyed by a hash of what the triage reads, the model, the
-  prompt version and the vacancy. A rerun over an unchanged history makes no triage call; a new or edited record is
-  triaged alone. Records outside the current period keep their entries, so you can add one month at a time.
-- **Questions.** After the triage a shared step (both architectures) reads only the groups it has not seen before and
-  asks only what the evidence leaves unclear: at most two questions per group and 12 per run, each tied to a real record
-  and of one kind: `figure`, `scope`, `attribution` or `period`. A question is never asked twice.
+- **Triage cache.** The ledger keeps the triage per record, keyed by a hash of what the triage reads, the model, a
+  hash of the exact triage and verification prompts and the vacancy. A rerun over an unchanged history makes no triage
+  call; a new or edited record is triaged alone. Records outside the current period keep their entries, so you can add
+  one month at a time. A change to the writing rules does not discard the cache: the triage, verification, clarify and
+  themes steps receive only the data rules, not the writing constraints.
+- **Themes.** Every eligible group gets a theme (`t-1`, `t-2`, ...) that keeps its ID across runs while the initiative
+  grows, even months later. Code places a group whose records already belong to a theme, so a new triage that regroups
+  records keeps the themes; a shared step (both architectures) asks the model only about groups with no known record,
+  to continue a known theme or open a new one. The writing steps see each group's `themeId`, theme name and system as
+  context; `result.json` lists every theme under `ledgerThemes` and the themes each bullet cites under `bulletThemes`.
+- **Questions.** After the themes a shared step (both architectures) reads only the groups with a record it has not
+  seen before and asks only what the evidence leaves unclear: at most two questions per group and 12 per run, each tied
+  to a real record and of one kind: `figure`, `scope`, `attribution` or `period`. A question is never asked twice.
 - **Answers.** In the interactive prompt: empty skips, `no number` closes a figure question, `not mine` removes a pull
   request and its commits (attribution), `YYYY-MM YYYY-MM` removes a date range (period), anything else is a statement.
   `--file` takes a JSON list. A figure or scope statement reaches the writing steps and the reviewer only next to its
   own group, and the gate allows its figures only in bullets that cite that group.
 
-The ledger holds IDs, grades, questions and your answers, never evidence text. Keep it out of version control, like
-the exports.
+The ledger holds IDs, grades, short theme names, questions and your answers, never evidence text. Keep it out of
+version control, like the exports. A ledger written before themes existed (version 1) is upgraded on load: its
+questions and answers stay, and its triage is made again once.
 
 ## 6. Review the result
 

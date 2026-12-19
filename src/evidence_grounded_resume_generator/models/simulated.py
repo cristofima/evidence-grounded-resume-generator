@@ -261,6 +261,23 @@ class SimulatedProvider:
     def _reviewer(self, payload: dict[str, Any]) -> dict[str, Any]:
         return {"verdict": "pass", "issues": []}
 
+    def _themes(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Places a group by the subject of its lead title (the words after "for"), as a careful reader might."""
+        known = {theme["name"].lower(): theme["id"] for theme in payload["themes"]}
+        new: dict[str, dict[str, str]] = {}
+        assignments = []
+        for cluster in payload["clusters"]:
+            lead = next((e for e in cluster["evidence"] if e["type"] == "pull_request"), cluster["evidence"][0])
+            title = lead["title"]
+            name = (title.rsplit(" for ", 1)[-1] if " for " in title else title)[:60].strip()
+            theme_id = known.get(name.lower())
+            if theme_id is None:
+                theme = new.setdefault(name.lower(), {"id": f"new-{len(new) + 1}", "name": name,
+                                                      "system": "software system", "stage": "build"})
+                theme_id = theme["id"]
+            assignments.append({"clusterId": cluster["id"], "themeId": theme_id})
+        return {"assignments": assignments, "newThemes": list(new.values())}
+
     def _clarify(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Asks for a result where a well-described pull request states no figure, as a careful reader might."""
         asked = {q["anchorId"] for q in payload["asked"]}

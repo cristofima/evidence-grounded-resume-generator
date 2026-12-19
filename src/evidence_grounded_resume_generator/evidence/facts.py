@@ -69,7 +69,7 @@ class CandidateFact:
 
 @dataclass(frozen=True)
 class QuestionRound:
-    """Questions asked in earlier runs (any status) and the evidence groups already shown to the clarify step."""
+    """Questions asked in earlier runs (any status) and the record IDs already shown to the clarify step."""
 
     asked: tuple[dict[str, str], ...] = ()
     clarified: frozenset[str] = field(default_factory=frozenset)
