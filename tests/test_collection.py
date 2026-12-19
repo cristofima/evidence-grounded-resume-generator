@@ -37,6 +37,13 @@ class FakeShell:
             if not repo.get("slug"):
                 raise CollectionError("no remote")
             return f"https://github.com/{repo['slug']}.git\n"
+        if args[1] == "show":
+            sha, path = args[2].split(":", 1)
+            return next(a["text"] for a in repo["adrs"] if a["sha"] * 40 == sha and a["path"] == path)
+        if "--diff-filter=A" in args:
+            wanted_mine = any(a.startswith("--author=") for a in args)
+            return "".join(f"\x1e{a['sha'] * 40}\x1f{a['date']}\n\n{a['path']}\n" for a in repo.get("adrs", [])
+                           if a["mine"] or not wanted_mine)
         return "".join(f"\x1e{c['sha']}\x1f{c['date']}\x1f{c['subject']}\x1f{c['body']}\x1d\n" for c in repo["commits"])
 
     def gh(self, args):
@@ -63,9 +70,9 @@ def issue(number, title, state="CLOSED", labels=(), body=""):
     return {"number": number, "title": title, "state": state, "labels": [{"name": n} for n in labels], "body": body}
 
 
-def pr(number, title, body="", closing=(), merged="2026-03-05T12:00:00Z"):
+def pr(number, title, body="", closing=(), merged="2026-03-05T12:00:00Z", **extra):
     return {"number": number, "title": title, "body": body, "mergedAt": merged, "labels": [{"name": "backend"}],
-            "closingIssuesReferences": list(closing)}
+            "closingIssuesReferences": list(closing), **extra}
 
 
 def ref(number, owner="me", name="api"):
@@ -130,6 +137,48 @@ def test_full_descriptions_are_kept_and_no_file_lists_are_exported(tmp_path):
     assert code == 0 and len(found["commit-repo-a-" + "a" * 7]["description"]) == 4000
     assert len(found["pr-repo-a-10"]["description"]) == 4000
     assert all("files" not in r for r in found.values())
+
+
+def test_pull_requests_carry_their_diff_stats_when_gh_reports_them(tmp_path):
+    make_repos(tmp_path / "work", "api")
+    repo = api_repo(prs=[pr(10, "Add retry handling", additions=310, deletions=1240), pr(11, "Tune worker pool")])
+    _, out = export(tmp_path, FakeShell({"api": repo}))
+    found = records(out)
+    assert found["pr-repo-a-10"]["diffStats"] == {"added": 310, "removed": 1240}
+    assert "diffStats" not in found["pr-repo-a-11"]
+
+
+def adr(sha, path, mine=True, text="# Use a managed queue\n\nStatus: Accepted\n\nWe chose it."):
+    return {"sha": sha, "date": "2026-03-03", "path": path, "mine": mine, "text": text}
+
+
+def test_adrs_are_exported_linked_to_their_pull_request_and_foreign_ones_are_left_out(tmp_path):
+    make_repos(tmp_path / "work", "api")
+    adrs = [adr("a", "docs/adr/0001-queue.md"), adr("c", "docs/adr/0002-loose.md", text="No heading here"),
+            adr("d", "docs/adr/0003-theirs.md", mine=False)]
+    shell = FakeShell({"api": api_repo(adrs=adrs)})
+    code, out = export(tmp_path, shell, "--adr-path", "docs/adr/*.md")
+    found = records(out)
+    first = found["adr-repo-a-" + "a" * 7]
+    assert code == 0 and first["type"] == "adr" and first["title"] == "Use a managed queue"
+    assert first["status"] == "Accepted" and first["parentId"] == "pr-repo-a-10"  # the PR that carried the commit
+    loose = found["adr-repo-a-" + "c" * 7]
+    assert loose["title"] == "0002 loose" and "status" not in loose
+    assert loose["parentId"] == "commit-repo-a-" + "c" * 7  # no pull request: linked to its commit
+    assert not any(r["id"].startswith("adr-repo-a-" + "d") for r in found.values())
+    report = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["repositories"][0]
+    assert (report["adrs"], report["adrsSkipped"]) == (2, 1)
+    assert any("1 ADR(s) added by other authors" in w for w in report["warnings"])
+    assert len(load_activity_paths([out])) == len(found)
+    assert any(a[:2] == ["git", "log"] and ":(glob)docs/adr/*.md" in a for a in shell.calls)
+
+
+def test_no_adr_is_collected_unless_a_path_is_given(tmp_path):
+    make_repos(tmp_path / "work", "api")
+    shell = FakeShell({"api": api_repo(adrs=[adr("a", "docs/adr/0001-queue.md")])})
+    _, out = export(tmp_path, shell)
+    assert not any(r["type"] == "adr" for r in records(out).values())
+    assert not any("--diff-filter=A" in call for call in shell.calls)
 
 
 def test_a_commit_message_over_the_schema_limit_is_cut_and_reported(tmp_path):

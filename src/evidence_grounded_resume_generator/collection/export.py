@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ..evidence.activity import MAX_BYTES, InputError, load_activity
+from .adr import ADR_TEXT_CHARS, added_files, adr_record, read_added
 from .git import (CollectionError, Commit, Runner, configured_email, find_repos, git_commits, remote_slug,
                   run_command)
 from .github import GitHub
@@ -42,6 +43,7 @@ class Options:
     with_github: bool = True
     gh_author: str = "@me"
     use_cache: bool = True
+    adr_paths: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -52,11 +54,14 @@ class RepoReport:
     commits: int = 0
     pull_requests: int = 0
     linked_issues: int = 0
+    adrs: int = 0
+    adrs_skipped: int = 0
     warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {"alias": self.alias, "status": self.status, "file": self.file, "commits": self.commits,
-                "pullRequests": self.pull_requests, "linkedIssues": self.linked_issues, "warnings": self.warnings}
+                "pullRequests": self.pull_requests, "linkedIssues": self.linked_issues, "adrs": self.adrs,
+                "adrsSkipped": self.adrs_skipped, "warnings": self.warnings}
 
 
 def alias_name(index: int) -> str:
@@ -215,6 +220,9 @@ def export_repo(run: Runner, gh: GitHub | None, repo: Path, slug: str | None, al
         if cut:
             report.warnings.append(f"{cut} pull request description(s) cut at {PR_TEXT_CHARS} characters")
 
+    if options.adr_paths:
+        records += _adr_records(run, repo, alias, options, by_sha, report)
+
     records.sort(key=lambda r: (r["date"], r["id"]))
     if not records:
         report.warnings.append("no activity by these authors in the period; no file written")
@@ -228,6 +236,41 @@ def export_repo(run: Runner, gh: GitHub | None, repo: Path, slug: str | None, al
     except InputError as error:
         raise CollectionError(f"{alias}: the export breaks the upload contract: {error.problems[:3]}") from error
     return document, report
+
+
+def _adr_records(run: Runner, repo: Path, alias: str, options: Options, by_sha: dict[str, dict[str, Any]],
+                 report: RepoReport) -> list[dict[str, Any]]:
+    """ADRs the user added in the period, linked to the pull request (or commit) that carried them.
+
+    An ADR somebody else added is context, never the user's accomplishment, so it is left out and counted.
+    """
+    mine = added_files(run, repo, options.authors, options.since, options.until, options.adr_paths)
+    everyone = added_files(run, repo, [], options.since, options.until, options.adr_paths)
+    owned = {(f.sha, f.path) for f in mine}
+    report.adrs_skipped = sum((f.sha, f.path) not in owned for f in everyone)
+    if report.adrs_skipped:
+        report.warnings.append(f"{report.adrs_skipped} ADR(s) added by other authors were left out")
+    records: list[dict[str, Any]] = []
+    used: set[str] = set()
+    unreadable, cut = 0, 0
+    for file in mine:
+        try:
+            text = read_added(run, repo, file)
+        except CollectionError:
+            unreadable += 1
+            continue
+        cut += len(text.strip()) > ADR_TEXT_CHARS
+        record = adr_record(alias, file, text, used)
+        carrier = by_sha.get(file.sha)
+        if carrier is not None:
+            record["parentId"] = carrier.get("parentId", carrier["id"])
+        records.append(record)
+    report.adrs = len(records)
+    if unreadable:
+        report.warnings.append(f"{unreadable} ADR(s) could not be read from git and were left out")
+    if cut:
+        report.warnings.append(f"{cut} ADR(s) cut at {ADR_TEXT_CHARS} characters")
+    return records
 
 
 def _pr_records(prs: list[dict[str, Any]], details: dict[int, dict[str, Any]], by_sha: dict[str, dict[str, Any]],
@@ -264,6 +307,8 @@ def _pr_records(prs: list[dict[str, Any]], details: dict[int, dict[str, Any]], b
             "id": pr_ids[pr["number"]], "type": "pull_request", "provider": "github", "repository": alias,
             "title": pr["title"].strip()[:300], "description": (pr.get("body") or "").strip()[:PR_TEXT_CHARS],
             "date": pr["mergedAt"][:10], "labels": [label["name"] for label in pr.get("labels", [])][:30]}
+        if isinstance(pr.get("additions"), int) and isinstance(pr.get("deletions"), int):
+            record["diffStats"] = {"added": pr["additions"], "removed": pr["deletions"]}
         if embedded:
             record["issues"] = embedded[:MAX_ISSUES_PER_PR]
             linked += len(record["issues"])
@@ -294,6 +339,8 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--with-prs", action="store_true", help="also export merged pull requests and their issues")
     parser.add_argument("--gh-user", help="gh account to use, when it is not the active one")
     parser.add_argument("--gh-author", help="pull request author login; default: --gh-user, else @me")
+    parser.add_argument("--adr-path", action="append", default=[], metavar="GLOB",
+                        help="git glob of ADR files to export when you added them, e.g. docs/adr/*.md; repeatable")
     parser.add_argument("--out-dir", type=Path, default=Path("exports"))
     parser.add_argument("--no-cache", action="store_true", help="refetch details of merged pull requests")
     args = parser.parse_args(argv)
@@ -352,7 +399,7 @@ def main(argv: list[str] | None = None, run: Runner = run_command) -> int:
     out.mkdir(parents=True, exist_ok=True)
     aliases = _load_aliases(out / "alias-map.json")
     options = Options(authors, args.since, args.until, args.with_prs, args.gh_author or args.gh_user or "@me",
-                      not args.no_cache)
+                      not args.no_cache, args.adr_path)
     gh = GitHub(run, repos[0], args.gh_user) if args.with_prs else None
     if gh is not None:
         print(f"gh account: {gh.login()} | pull request author: {options.gh_author}", file=sys.stderr)
@@ -374,7 +421,9 @@ def main(argv: list[str] | None = None, run: Runner = run_command) -> int:
                 report = RepoReport(alias, "failed", warnings=[str(error).replace(repo.name, alias)])
         reports.append(report)
         print(f"{alias} [{report.status}]: {report.commits} commits, {report.pull_requests} PRs, "
-              f"{report.linked_issues} linked issues" + "".join(f"\n  warning: {w}" for w in report.warnings),
+              f"{report.linked_issues} linked issues"
+              + (f", {report.adrs} ADRs ({report.adrs_skipped} by others left out)" if args.adr_path else "")
+              + "".join(f"\n  warning: {w}" for w in report.warnings),
               file=sys.stderr)
     removed = _remove_stale_files(out, {r.file for r in reports if r.file})
     if removed:

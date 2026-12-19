@@ -35,7 +35,7 @@ class GitHub:
         merged = f"merged:{since}..{until}" if until else f"merged:>={since}"
         listing = self._json(["pr", "list", "-R", slug, "--author", author, "--state", "merged", "--limit",
                               str(LIST_LIMIT), "--search", merged, "--json",
-                              "number,title,body,mergedAt,labels,closingIssuesReferences"])
+                              "number,title,body,mergedAt,labels,closingIssuesReferences,additions,deletions"])
         return listing, len(listing) >= LIST_LIMIT
 
     def has_merged_prs(self, slug: str) -> bool:
