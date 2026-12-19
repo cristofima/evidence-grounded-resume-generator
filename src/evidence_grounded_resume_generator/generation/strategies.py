@@ -77,9 +77,11 @@ def _call(meter: Meter, provider: ModelProvider, ctx: RunContext, stage: str, pa
 def review_draft(meter: Meter, provider: ModelProvider, ctx: RunContext, generation: dict[str, Any]) -> dict[str, Any]:
     """Reviewer call shared by the workflow and the post-hoc review of finished outputs."""
     payload = ctx.payload()
-    return _call(meter, provider, ctx, "reviewer",
-                 {"experience": ctx.experience, "clusters": payload["clusters"], "draft": generation,
-                  "allowed_evidence_ids": payload["allowed_evidence_ids"]})
+    review = {"experience": ctx.experience, "clusters": payload["clusters"], "draft": generation,
+              "allowed_evidence_ids": payload["allowed_evidence_ids"]}
+    if "candidate_scope" in payload:
+        review["candidate_scope"] = payload["candidate_scope"]
+    return _call(meter, provider, ctx, "reviewer", review)
 
 
 def triage_context(meter: Meter, provider: ModelProvider, ctx: RunContext) -> RunContext:
