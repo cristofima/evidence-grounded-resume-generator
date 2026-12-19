@@ -186,10 +186,13 @@ and generated text are not written to application logs. `POST /jobs/{jobId}/expo
 reruns the deterministic gate over the edited output. It returns Markdown only when the gate passes.
 
 A job with a `ledgerId` uses the same evidence ledger as the CLI, kept in a DynamoDB table that only the processor can
-read and write: the cached triage, the themes and the candidate's answers. The ledger is split into items of one save
-under the ledger's partition key and switched by a conditional write, so a concurrent save is refused and reported in
-the job result (`ledger.error = ledger_conflict`) instead of overwriting another. It expires seven days after its last
-save, like the jobs, unless the request sets `keepLedger`. Answering questions through the API is not built yet (#28).
+read and write: the cached triage, the themes and the candidate's answers. A ledger ID is scoped to the IAM caller who
+created the job, so another caller's identical ID names another ledger. The ledger is split into items of one save
+under its partition key and switched by a conditional write, so a concurrent save is refused and reported in the job
+result (`ledger.error = ledger_conflict`) instead of overwriting another; a read that races a save is read again. It
+expires seven days after its last save, like the jobs, unless a job sets `keepLedger`; it then stays kept until a job
+sets `keepLedger` to `false`. A ledger that cannot be stored is reported (`ledger_store_error`) without running the
+job again. Answering questions through the API is not built yet (#28).
 
 To run the local review UI against a deployed stack, configure the API URL and the AWS profile that has permission to
 invoke it:
