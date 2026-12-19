@@ -137,7 +137,7 @@ function renderEvidenceCards(ids) {
     head.append(node("h3", "evidence-title", record.title || "Untitled record"));
     head.append(node("span", "evidence-id", record.id));
     card.append(head);
-    card.append(node("p", "evidence-type", record.type || "Activity"));
+    card.append(node("p", "evidence-type", RECORD_TYPES[record.type] || record.type || "Activity"));
     if (record.description) card.append(node("p", "evidence-description", record.description));
 
     const details = node("div", "evidence-details");
@@ -339,7 +339,7 @@ function setJobStatus(status) {
   jobStatus.dataset.state = status;
 }
 
-async function pollJob(jobId, ledgerNameOfJob = "") {
+async function pollJob(jobId) {
   const deadline = Date.now() + 15 * 60 * 1000;
   while (Date.now() < deadline) {
     const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
@@ -357,7 +357,7 @@ async function pollJob(jobId, ledgerNameOfJob = "") {
       const result = await responseJson(await fetch(job.resultUrl));
       renderResult(result, jobId);
       setStatus("The activity is ready. Review each statement and open its evidence drawer before export.", "success");
-      if (result.ledger && result.ledger.saved && ledgerNameOfJob) await loadQuestions(ledgerNameOfJob);
+      if (result.ledger && result.ledger.saved) await loadQuestions(DEFAULT_LEDGER);
       return;
     }
     setStatus(`Processing activity · ${job.status.replaceAll("_", " ").toLowerCase()}. This may take a few minutes.`);
@@ -394,8 +394,7 @@ async function submitJob(event) {
     };
     const vacancy = String(formData.get("vacancy") || "").trim();
     if (vacancy) payload.vacancy = vacancy;
-    const ledgerName = typedLedgerName();
-    if (ledgerName) payload.ledgerId = ledgerName;
+    payload.ledgerId = DEFAULT_LEDGER;
 
     setStatus("Creating a private job and preparing the upload.", "busy");
     const created = await api("/api/jobs", {
@@ -412,7 +411,7 @@ async function submitJob(event) {
     setJobStatus("WAITING FOR PROCESSOR");
     reviewSection.hidden = false;
     reviewContent.replaceChildren(node("p", "empty-state", "The private processor is starting. Status will update here."));
-    await pollJob(created.jobId, ledgerName);
+    await pollJob(created.jobId);
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "The request could not be completed.", "error");
   } finally {
@@ -459,14 +458,14 @@ async function exportMarkdown() {
   }
 }
 
-const LEDGER_NAME_KEY = "resume-evidence-ledger-name";
+const DEFAULT_LEDGER = "default"; // one saved history per signed-in user; the user never names it
 const FRIENDLY_ERRORS = {
-  ledger_not_found: "No ledger with that name yet. Generate a review with it first.",
-  ledger_conflict: "The ledger changed while you were answering, for example because a job just finished. Reload the questions and answer again.",
-  ledger_store_error: "The ledger could not be read or saved. Try again in a moment.",
-  invalid_ledger: "The stored ledger is damaged and cannot be used.",
+  ledger_conflict: "Your saved answers changed while you were answering, for example because a job just finished. Reload the page and answer again.",
+  ledger_store_error: "Your saved answers could not be read or saved. Try again in a moment.",
+  invalid_ledger: "Your saved history is damaged and cannot be used.",
 };
 const KIND_LABELS = { figure: "Figure", scope: "Scope", attribution: "Attribution", period: "Period" };
+const RECORD_TYPES = { pull_request: "Pull request", commit: "Commit" };
 const questionsSection = document.querySelector("#questions-section");
 const questionsContent = document.querySelector("#questions-content");
 const questionsCount = document.querySelector("#questions-count");
@@ -507,6 +506,7 @@ function renderAnswersInDrawer(ids) {
   block.append(node("h3", "", "Your answers"));
   answered.forEach((question) => {
     const item = node("article", "answer-item");
+    if (question.anchor && question.anchor.title) item.append(node("p", "answer-about", question.anchor.title));
     item.append(node("p", "answer-question", question.question));
     item.append(node("p", "answer-text", shownAnswer(question.answer)));
     block.append(item);
@@ -559,11 +559,18 @@ function actionButton(card, label, item, className = "text-button") {
 function questionCard(question) {
   const card = node("article", "statement question-card");
   const head = node("div", "statement-head");
-  head.append(node("span", "statement-number", `${question.id.toUpperCase()} / ${KIND_LABELS[question.kind] || question.kind}`));
+  head.append(node("span", "statement-number", (KIND_LABELS[question.kind] || question.kind).toUpperCase()));
   const headActions = node("div", "statement-actions");
-  addEvidenceButton(headActions, [question.anchorId], "View record");
+  if (evidenceById.has(question.anchorId)) addEvidenceButton(headActions, [question.anchorId], "View record");
   head.append(headActions);
   card.append(head);
+  const anchor = question.anchor;
+  if (anchor) {
+    const about = node("p", "question-about");
+    about.append(node("strong", "", anchor.title || "Untitled work"));
+    about.append(document.createTextNode(`\n${[anchor.repository, anchor.date].filter(Boolean).join(" · ")}`));
+    card.append(about);
+  }
   card.append(node("p", "question-text", question.question));
 
   const actions = node("div", "question-actions");
@@ -631,35 +638,16 @@ function renderQuestions() {
   });
 }
 
-async function loadQuestions(id) {
+async function loadQuestions(id, quiet = false) {
   ledgerId = id;
-  try {
-    window.localStorage.setItem(LEDGER_NAME_KEY, id);
-  } catch {
-    // Remembering the name is a convenience; without storage the user types it again.
-  }
   try {
     ledgerData = await api(ledgerPath(id, "questions"));
   } catch (error) {
     ledgerData = null;
-    setStatus(friendlyError(error), "error");
+    // Nothing is saved before the first job, which is not a problem to report.
+    if (!(quiet && error instanceof Error && error.message === "ledger_not_found")) setStatus(friendlyError(error), "error");
   }
   renderQuestions();
-}
-
-function typedLedgerName() {
-  const field = form.elements.ledgerId;
-  return field.value.trim() && field.checkValidity() ? field.value.trim() : "";
-}
-
-function openTypedLedger() {
-  const name = typedLedgerName();
-  if (!name) {
-    setStatus("Type a valid ledger name first: lowercase letters, digits and hyphens.", "error");
-    return;
-  }
-  hideStatus();
-  loadQuestions(name);
 }
 
 function regenerate() {
@@ -673,14 +661,8 @@ function regenerate() {
 }
 
 form.addEventListener("submit", submitJob);
-document.querySelector("#open-ledger").addEventListener("click", openTypedLedger);
-document.querySelector("#load-questions").addEventListener("click", () => ledgerId && loadQuestions(ledgerId));
 document.querySelector("#regenerate").addEventListener("click", regenerate);
-try {
-  form.elements.ledgerId.value = window.localStorage.getItem(LEDGER_NAME_KEY) || "";
-} catch {
-  form.elements.ledgerId.value = "";
-}
+loadQuestions(DEFAULT_LEDGER, true);
 presentCheckbox.addEventListener("change", () => {
   endInput.disabled = presentCheckbox.checked;
   endInput.required = !presentCheckbox.checked;
