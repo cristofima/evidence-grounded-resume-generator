@@ -21,6 +21,7 @@ from botocore.exceptions import ClientError
 from ..evidence.activity import InputError, MAX_BYTES
 from ..evidence.facts import CandidateFact
 from ..models.bedrock import BedrockProvider
+from ..models.deadline import Deadline
 from .jobs import (
     JOB_TTL_SECONDS,
     JobRequestError,
@@ -94,6 +95,8 @@ def _caller(event: dict[str, Any]) -> str:
 
 def _create_job(event: dict[str, Any]) -> dict[str, Any]:
     request = parse_job_request(_request_body(event))
+    if request.reviewer and not os.environ.get("BEDROCK_REVIEWER_MODEL_ID"):
+        raise JobRequestError("reviewer_not_configured")
     job_id = uuid.uuid4().hex
     bucket = os.environ["UPLOAD_BUCKET"]
     key = f"uploads/{job_id}/activity.json"
@@ -191,7 +194,7 @@ def api_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         return _response(404, {"error": "route_not_found"})
     except JobRequestError as error:
         status = 413 if error.code == "request_too_large" else 400
-        return _response(status, {"error": error.code})
+        return _response(status, {"error": error.code, **({"detail": error.detail} if error.detail else {})})
 
 
 def _set_job_status(job_id: str, status: str, *, error_code: str | None = None,
@@ -213,7 +216,7 @@ def _set_job_status(job_id: str, status: str, *, error_code: str | None = None,
     )
 
 
-def _process_claimed_upload(job_id: str) -> None:
+def _process_claimed_upload(job_id: str, deadline: Deadline) -> None:
     table = _table()
     bucket = os.environ["UPLOAD_BUCKET"]
     key = f"uploads/{job_id}/activity.json"
@@ -236,11 +239,14 @@ def _process_claimed_upload(job_id: str) -> None:
         except InputError:
             _set_job_status(job_id, "REJECTED", error_code="invalid_ledger")
             return
+    region = os.environ.get("AWS_REGION", "us-east-1")
+    reviewer_id = os.environ.get("BEDROCK_REVIEWER_MODEL_ID")
+    reviewer = deadline.wrap(BedrockProvider(reviewer_id, region=region)) if request.reviewer and reviewer_id else None
     try:
-        result = run_job(body, request, BedrockProvider(
-            os.environ["BEDROCK_MODEL_ID"], region=os.environ.get("AWS_REGION", "us-east-1"),
-            extra_fields=json.loads(os.environ.get("BEDROCK_EXTRA_FIELDS", "{}"))), job_id,
-            stored.ledger if stored else None)
+        result = run_job(body, request, deadline.wrap(BedrockProvider(
+            os.environ["BEDROCK_MODEL_ID"], region=region,
+            extra_fields=json.loads(os.environ.get("BEDROCK_EXTRA_FIELDS", "{}")))), job_id,
+            stored.ledger if stored else None, reviewer)
     except InputError:
         _set_job_status(job_id, "REJECTED", error_code="invalid_activity")
         return
@@ -273,6 +279,9 @@ def _process_claimed_upload(job_id: str) -> None:
         "error": "FAILED",
     }[result["status"]]
     error_code = "generation_error" if status == "FAILED" else None
+    if deadline.exceeded:
+        # Whatever the strategy made of it, a run that lacked time is not a verdict on the evidence or the draft.
+        status, error_code = "FAILED", "time_limit"
     _set_job_status(job_id, status, error_code=error_code, result_key=result_key)
 
 
@@ -290,7 +299,7 @@ def _release_for_retry(job_id: str, attempt: int) -> None:
     )
 
 
-def _process_record(record: dict[str, Any]) -> None:
+def _process_record(record: dict[str, Any], deadline: Deadline) -> None:
     job_id_match = UPLOAD_KEY.fullmatch(unquote_plus(record["s3"]["object"]["key"]))
     if not job_id_match:
         raise ValueError("unexpected S3 upload key")
@@ -325,7 +334,7 @@ def _process_record(record: dict[str, Any]) -> None:
 
     attempt = int(claim["Attributes"]["attemptCount"])
     try:
-        _process_claimed_upload(job_id)
+        _process_claimed_upload(job_id, deadline)
     except Exception:
         if attempt >= MAX_PROCESSING_ATTEMPTS:
             _set_job_status(job_id, "FAILED", error_code="processing_failed")
@@ -339,6 +348,7 @@ def process_upload_handler(event: dict[str, Any], context: Any) -> dict[str, int
     records = event.get("Records")
     if not isinstance(records, list):
         raise ValueError("S3 event must contain a Records list")
+    remaining = context.get_remaining_time_in_millis if context else lambda: float("inf")
     for record in records:
-        _process_record(record)
+        _process_record(record, Deadline(remaining))  # the budget is the invocation's: later records get what is left
     return {"processed": len(records)}

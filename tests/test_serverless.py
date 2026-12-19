@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -10,17 +11,21 @@ import pytest
 from botocore.exceptions import ClientError
 
 from conftest import raw_context
-from evidence_grounded_resume_generator.evidence.activity import load_activity
+from evidence_grounded_resume_generator.evidence.activity import InputError, load_activity
 from evidence_grounded_resume_generator.evidence.context import build_context
 from evidence_grounded_resume_generator.evaluation.matrix import load_scenario
 from evidence_grounded_resume_generator.evidence.ledger import Ledger
-from evidence_grounded_resume_generator.generation.strategies import STRATEGIES
+from evidence_grounded_resume_generator.generation.strategies import STRATEGIES, run_workflow
+from evidence_grounded_resume_generator.models.base import ModelResponse
+from evidence_grounded_resume_generator.models.deadline import Deadline, TimeLimitError
 from evidence_grounded_resume_generator.models.simulated import SimulatedProvider
 from evidence_grounded_resume_generator.serverless import handlers
 from evidence_grounded_resume_generator.serverless import ledger_store
 from evidence_grounded_resume_generator.serverless.jobs import (
     JobRequestError,
+    job_item,
     parse_job_request,
+    request_from_item,
     run_job,
 )
 from evidence_grounded_resume_generator.serverless.ledger_store import (LedgerConflict, LedgerStore, LedgerStoreError,
@@ -160,6 +165,50 @@ def test_job_request_rejects_unknown_fields_and_invalid_periods() -> None:
         parse_job_request({**payload, "start": "2027-01", "end": "2026-01"})
 
 
+def test_job_options_are_validated_like_the_local_scenario_and_survive_the_stored_item() -> None:
+    options = {"focus": "  platform work ", "maxBullets": 5, "maxTriageBatches": 3, "reviewer": True}
+    request = parse_job_request({**_job_payload(), "strategy": "workflow", **options})
+    assert (request.focus, request.max_bullets, request.max_triage_batches, request.reviewer) == (
+        "platform work", 5, 3, True)
+
+    item = job_item(JOB_ID, request, "2026-12-19T00:00:00+00:00", 1)
+    item["maxBullets"], item["maxTriageBatches"] = Decimal(5), Decimal(3)  # DynamoDB hands numbers back as Decimal
+    assert request_from_item(item) == request
+
+    whole = parse_job_request({**_job_payload(), "maxBullets": 5.0, "maxTriageBatches": 3.0})
+    assert (type(whole.max_bullets), type(whole.max_triage_batches)) == (int, int)  # a float cannot be stored in DynamoDB
+    with pytest.raises(InputError) as local:
+        build_context(load_activity(ACTIVITY.read_bytes()), company="c", role="r", start="2026-01", end="2026-03",
+                      max_bullets=13)
+    with pytest.raises(JobRequestError) as remote:
+        parse_job_request({**_job_payload(), "maxBullets": 13})
+    assert remote.value.detail == local.value.problems[0]
+    for bad in ({"maxTriageBatches": 0}, {"maxTriageBatches": 21}, {"focus": "x" * 2001}, {"reviewer": "yes"}):
+        with pytest.raises(JobRequestError, match="invalid_request"):
+            parse_job_request({**_job_payload(), **bad})
+    with pytest.raises(JobRequestError, match="invalid_request"):  # the reviewer belongs to the workflow only
+        parse_job_request({**_job_payload(), "strategy": "single", "reviewer": True})
+
+
+def test_a_job_with_focus_a_ceiling_and_a_reviewer_gives_the_local_result() -> None:
+    scenario = load_scenario(SCENARIO)
+    payload = {**_job_payload(), "strategy": "workflow", "focus": "Reliability of the platform", "maxBullets": 4,
+               "reviewer": True}
+    raw_activity = ACTIVITY.read_bytes()
+    context = build_context(
+        load_activity(raw_activity), company=scenario["company"], role=scenario["role"], start=scenario["start"],
+        end=scenario["end"], today=date.today(), nonce=JOB_ID[:8], focus=payload["focus"], max_bullets=4)
+    expected = run_workflow(context, SimulatedProvider(), SimulatedProvider())
+
+    actual = run_job(raw_activity, parse_job_request(payload), SimulatedProvider(), JOB_ID,
+                     reviewer=SimulatedProvider())
+
+    assert actual["status"] == expected.status and actual["output"] == expected.output
+    assert actual["options"] == {"focus": payload["focus"], "maxBullets": 4, "maxTriageBatches": 8}
+    assert actual["reviewerModel"] == SimulatedProvider().model_id
+    assert len(actual["output"]["experience"]["bullets"]) <= 4
+
+
 def test_serverless_job_uses_the_same_strategy_and_gate_as_the_local_pipeline() -> None:
     scenario = load_scenario(SCENARIO)
     request = parse_job_request(_job_payload())
@@ -213,6 +262,83 @@ def test_upload_job_processes_once_and_exposes_a_short_lived_result_url(
     )
     assert status["statusCode"] == 200
     assert json.loads(status["body"])["resultUrl"] == "https://s3.example.invalid/results"
+
+
+def test_the_api_names_the_limit_of_an_invalid_option_and_needs_a_configured_reviewer(
+    aws_fakes: tuple[FakeTable, FakeS3, list[str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table, s3_client, invoked = aws_fakes
+    refused = handlers.api_handler(_create_event({**_job_payload(), "maxBullets": 13}), None)
+    assert refused["statusCode"] == 400
+    assert json.loads(refused["body"]) == {"error": "invalid_request", "detail": "max_bullets must be between 1 and 12"}
+
+    workflow = {**_job_payload(), "strategy": "workflow", "reviewer": True, "focus": "Reliability", "maxBullets": 4}
+    unconfigured = handlers.api_handler(_create_event(workflow), None)
+    assert unconfigured["statusCode"] == 400 and json.loads(unconfigured["body"])["error"] == "reviewer_not_configured"
+    assert table.item is None or "reviewer" not in table.item
+
+    monkeypatch.setenv("BEDROCK_REVIEWER_MODEL_ID", "reviewer-model")
+    job_id = json.loads(handlers.api_handler(_create_event(workflow), None)["body"])["jobId"]
+    s3_client.upload = ACTIVITY.read_bytes()
+    handlers.process_upload_handler({"Records": [{"s3": {"object": {"key": f"uploads/{job_id}/activity.json"}}}]}, None)
+
+    result = json.loads(s3_client.objects[table.item["resultKey"]]["Body"])
+    assert table.item["status"] == "SUCCEEDED" and invoked == ["invoked", "invoked"]  # the model and the reviewer
+    assert result["options"]["maxBullets"] == 4 and result["options"]["focus"] == "Reliability"
+
+
+class _Clock:
+    """A Lambda context whose remaining time drops once `calls` checks have passed."""
+
+    def __init__(self, calls: int) -> None:
+        self.checks, self.calls = 0, calls
+
+    def get_remaining_time_in_millis(self) -> int:
+        self.checks += 1
+        return 900_000 if self.checks <= self.calls else 10_000
+
+
+def test_a_job_that_runs_out_of_time_ends_as_time_limit_keeps_its_progress_and_is_not_retried(
+    ledger_fakes: Any,
+) -> None:
+    table, s3_client, client, invoked = ledger_fakes
+    created = handlers.api_handler(_create_event({**_job_payload(), "strategy": "workflow", "ledgerId": "candidate-1"}),
+                                   None)
+    job_id = json.loads(created["body"])["jobId"]
+    event = {"Records": [{"s3": {"object": {"key": f"uploads/{job_id}/activity.json"}}}]}
+
+    handlers.process_upload_handler(event, _Clock(calls=1))  # the triage runs; the next call finds no time
+
+    assert table.item["status"] == "FAILED" and table.item["errorCode"] == "time_limit"
+    assert table.item["attemptCount"] == 1  # a retry would meet the same limit, so the job is not released
+    result = json.loads(s3_client.objects[table.item["resultKey"]]["Body"])
+    assert result["status"] == "error" and result["triage"] and result["ledger"]["saved"] is True
+    assert invoked == ["invoked"]  # the provider was built, and no call was made after the budget ran out
+
+    handlers.process_upload_handler(event, None)  # the same event again does nothing
+    assert table.item["status"] == "FAILED"
+
+
+class _Echo:
+    model_id = "echo"
+
+    def invoke(self, *, stage: str, system: str, user: str, schema: dict[str, Any] | None = None,
+               max_tokens: int = 4000, temperature: float = 0.0) -> ModelResponse:
+        return ModelResponse("{}", 0, 0, 0.0)
+
+
+def test_the_deadline_stops_every_provider_it_wraps_before_the_call_not_after() -> None:
+    remaining = [900_000.0]
+    deadline = Deadline(lambda: remaining[0], margin_ms=60_000)
+    wrapped, reviewer = deadline.wrap(_Echo()), deadline.wrap(_Echo())
+    assert wrapped.model_id == "echo"
+
+    assert wrapped.invoke(stage="triage", system="s", user="{}").text == "{}"  # time left: the call is made
+    remaining[0] = 59_999.0
+    for provider in (wrapped, reviewer):
+        with pytest.raises(TimeLimitError):
+            provider.invoke(stage="writer", system="s", user="{}")
+    assert deadline.exceeded is True
 
 
 def test_invalid_upload_is_rejected_without_persisting_its_content(

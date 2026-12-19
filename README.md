@@ -177,8 +177,8 @@ sequenceDiagram
     API Gateway->>Local proxy: gate findings + Markdown only when allowed
 ```
 
-`POST /jobs` accepts `company`, `role`, `start`, `end`, and optional `strategy`, `vacancy`, `ledgerId` and
-`keepLedger`. Upload the activity JSON
+`POST /jobs` accepts `company`, `role`, `start`, `end`, and optional `strategy`, `vacancy`, `focus`, `maxBullets`,
+`maxTriageBatches`, `reviewer`, `ledgerId` and `keepLedger`. Upload the activity JSON
 using the returned presigned POST fields. `GET /jobs/{jobId}` returns status and, when available, a result URL valid for
 60 seconds. Uploads are limited to 5 MB. S3 objects and DynamoDB jobs are configured for seven-day expiration. The
 processor retries transient failures up to three invocations, then records a generic failure code; prompts, evidence
@@ -210,8 +210,27 @@ evidence as text, permits editing or removing statements, and asks the server to
 Use synthetic activity for demonstrations. The interface and server-side export route have offline coverage; no AWS
 deployment or end-to-end live service test has been run.
 
-The processor uses the existing pipeline and supports a direct Bedrock foundation model ID. It rejects `us.*` and
-`global.*` inference-profile IDs so its `bedrock:InvokeModel` permission can remain scoped to one foundation model.
+The processor uses the existing pipeline. The stack takes one Bedrock model ID, a direct foundation model or a
+cross-Region inference profile, through the CDK context `bedrockModelId`, and optionally the model that reviews
+workflow drafts through `bedrockReviewerModelId`. For a profile such as `us.anthropic.claude-sonnet-4-6` the policy
+allows that profile's ARN and, only when it is called through it, the foundation model in each Region the profile
+routes to (`bedrockRoutedRegions`, a comma-separated list; for `us.*` it defaults to `us-east-1`, `us-east-2` and
+`us-west-2`, and `eu.*` and `apac.*` profiles need it set). A `global.*` profile adds the Regionless foundation-model
+ARN. Nothing else is granted, and a request cannot name a model: `reviewer: true` selects the configured one.
+
+`POST /jobs` also takes the options of a local scenario: `focus` (up to 2,000 characters), `maxBullets` (1 to 12, the
+same message as the CLI), `maxTriageBatches` (1 to 20, default 8; each batch is a model call) and `reviewer`
+(workflow only, and only when the stack has a reviewer). The result records them under `options` and the reviewer
+under `reviewerModel`; the export route gates edits with the same ceiling the run used.
+
+The processor Lambda has 15 minutes. Before every model call, including the reviewer's, it checks the time left and
+starts no call with less than 200 seconds left (the Bedrock read timeout is 180 seconds). The job then ends as
+`FAILED` with `error = time_limit`, is not retried (a retry would meet the same limit), and its ledger keeps the
+triage it finished, so a second job with the same `ledgerId` skips it. A full-history run of 1,378 records took 24
+calls and about 1.1 million input tokens, so a longer history, a slower model or a first run without a cached triage
+can hit the limit: narrow the period, lower `maxTriageBatches`, or run it in steps with a ledger. Step Functions as a
+way around the limit is tracked in #17.
+
 The Lambda bundle is built for Linux x86_64 and Python 3.11 using locked dependencies, including when packaging from
 Windows.
 

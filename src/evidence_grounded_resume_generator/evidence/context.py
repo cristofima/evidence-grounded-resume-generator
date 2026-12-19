@@ -25,6 +25,13 @@ DEFAULT_MAX_CLUSTERS = 24
 MIN_BULLET_CEILING, MAX_BULLET_CEILING = 4, 12
 
 
+def bullet_ceiling_problem(max_bullets: int) -> str | None:
+    """Why a requested ceiling cannot be used; the one message the CLI and the API both give."""
+    if 1 <= max_bullets <= MAX_BULLET_CEILING:
+        return None
+    return f"max_bullets must be between 1 and {MAX_BULLET_CEILING}"
+
+
 def default_max_bullets(first: date, last: date) -> int:
     """A ceiling, not a target: about one bullet per month of the period, never fewer than 4 or more than 12.
 
@@ -316,8 +323,8 @@ def build_context(
     """
     problems = [f"{name} is required" for name, value in (("company", company), ("role", role)) if not value.strip()]
     first, last = parse_period(start, end, today or date.today())
-    if max_bullets is not None and not 1 <= max_bullets <= MAX_BULLET_CEILING:
-        problems.append(f"max_bullets must be between 1 and {MAX_BULLET_CEILING}")
+    if max_bullets is not None and (problem := bullet_ceiling_problem(max_bullets)):
+        problems.append(problem)
     ceiling = default_max_bullets(first, last) if max_bullets is None else max_bullets
     if problems:
         raise InputError(problems)

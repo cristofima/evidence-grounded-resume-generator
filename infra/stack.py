@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from aws_cdk import (
     Aws,
@@ -23,6 +23,36 @@ from aws_cdk import (
 )
 from constructs import Construct
 
+PROFILE_GEOS = ("us", "eu", "apac", "global")  # first segment of a cross-Region inference profile ID
+
+
+def _geo(model_id: str) -> str | None:
+    geo, _, rest = model_id.partition(".")
+    return geo if geo in PROFILE_GEOS and rest else None
+
+
+def bedrock_invoke_statements(model_id: str, routed_regions: Sequence[str]) -> list[iam.PolicyStatement]:
+    """Least-privilege `InvokeModel` for one model or one cross-Region inference profile.
+
+    A profile needs its own ARN and, only when called through it, the foundation model in every Region it routes to.
+    """
+    arn = Fn.join("", ["arn:", Aws.PARTITION, ":bedrock:"])
+    geo = _geo(model_id)
+    if geo is None:
+        return [iam.PolicyStatement(
+            actions=["bedrock:InvokeModel"],
+            resources=[Fn.join("", [arn, Aws.REGION, "::foundation-model/", model_id])])]
+    base = model_id.partition(".")[2]
+    profile = Fn.join("", [arn, Aws.REGION, ":", Aws.ACCOUNT_ID, ":inference-profile/", model_id])
+    regions = [Aws.REGION, ""] if geo == "global" else list(routed_regions)  # "" is the Regionless global ARN
+    return [
+        iam.PolicyStatement(actions=["bedrock:InvokeModel"], resources=[profile]),
+        iam.PolicyStatement(
+            actions=["bedrock:InvokeModel"],
+            resources=[Fn.join("", [arn, region, "::foundation-model/", base]) for region in regions],
+            conditions={"StringLike": {"bedrock:InferenceProfileArn": profile}}),
+    ]
+
 
 class ResumeEvidenceStack(Stack):
     def __init__(
@@ -34,11 +64,14 @@ class ResumeEvidenceStack(Stack):
         extra_fields: dict[str, Any],
         allowed_origin: str,
         lambda_asset_path: Path,
+        reviewer_model_id: str | None = None,
+        routed_regions: Sequence[str] = (),
         **kwargs: Any,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
-        if model_id.startswith(("us.", "global.")):
-            raise ValueError("The private API currently requires a direct Bedrock foundation model ID")
+        for configured in (model_id, reviewer_model_id):
+            if configured and _geo(configured) not in (None, "global") and not routed_regions:
+                raise ValueError("An inference profile needs the Regions it routes to (bedrockRoutedRegions)")
         if not lambda_asset_path.is_dir():
             raise ValueError("Build the Lambda asset first with `uv run python scripts/package_lambda.py`")
 
@@ -91,6 +124,7 @@ class ResumeEvidenceStack(Stack):
             retention=logs.RetentionDays.ONE_WEEK,
             removal_policy=RemovalPolicy.DESTROY,
         )
+        reviewer_environment = {"BEDROCK_REVIEWER_MODEL_ID": reviewer_model_id} if reviewer_model_id else {}
         api_function = lambda_.Function(
             self,
             "JobApi",
@@ -99,7 +133,11 @@ class ResumeEvidenceStack(Stack):
             code=lambda_.Code.from_asset(str(lambda_asset_path)),
             timeout=Duration.seconds(15),
             memory_size=512,
-            environment={"JOBS_TABLE_NAME": jobs.table_name, "UPLOAD_BUCKET": uploads.bucket_name},
+            environment={
+                "JOBS_TABLE_NAME": jobs.table_name,
+                "UPLOAD_BUCKET": uploads.bucket_name,
+                **reviewer_environment,  # the API refuses `reviewer: true` when no reviewer is configured
+            },
             log_group=logs.LogGroup(
                 self,
                 "JobApiLogs",
@@ -122,6 +160,7 @@ class ResumeEvidenceStack(Stack):
                 "UPLOAD_BUCKET": uploads.bucket_name,
                 "BEDROCK_MODEL_ID": model_id,
                 "BEDROCK_EXTRA_FIELDS": json.dumps(extra_fields),
+                **reviewer_environment,
             },
             max_event_age=Duration.hours(1),
             retry_attempts=2,
@@ -169,14 +208,9 @@ class ResumeEvidenceStack(Stack):
                 resources=[uploads.arn_for_objects("results/*")],
             )
         )
-        processor.add_to_role_policy(
-            iam.PolicyStatement(
-                actions=["bedrock:InvokeModel"],
-                resources=[
-                    Fn.join("", ["arn:", Aws.PARTITION, ":bedrock:", Aws.REGION, "::foundation-model/", model_id])
-                ],
-            )
-        )
+        for invoked in dict.fromkeys(filter(None, (model_id, reviewer_model_id))):
+            for statement in bedrock_invoke_statements(invoked, routed_regions):
+                processor.add_to_role_policy(statement)
         uploads.add_event_notification(
             s3.EventType.OBJECT_CREATED,
             s3_notifications.LambdaDestination(processor),
