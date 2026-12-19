@@ -192,7 +192,16 @@ under its partition key and switched by a conditional write, so a concurrent sav
 result (`ledger.error = ledger_conflict`) instead of overwriting another; a read that races a save is read again. It
 expires seven days after its last save, like the jobs, unless a job sets `keepLedger`; it then stays kept until a job
 sets `keepLedger` to `false`. A ledger that cannot be stored is reported (`ledger_store_error`) without running the
-job again. Answering questions through the API is not built yet (#28).
+job again. Questions are answered through two more IAM-authorized routes on the same API Lambda, scoped to the caller like
+the jobs: `GET /ledgers/{ledgerId}/questions` lists them with the theme of each question's record, and
+`POST /ledgers/{ledgerId}/answers` takes `{"answers": [{"id", "text" | "exclude" | "range" | "skip"}]}`, the shape of
+the CLI answers file and checked by the same code. An invalid answer changes nothing (422 with the problems), and a lost
+race is refused (409). Each question carries a label set by code, never by a model: the title (cut to 120 characters),
+repository alias and date of the record it is about, so the candidate can tell which work is meant. The ledger holds
+that label and no other evidence text. The local review UI uses one ledger per signed-in user, named `default`, so the
+user never has to name or understand it: it loads the pending questions when the page opens, shows each with its label
+beside the evidence, and an answered one appears in the drawer of the statements about its theme; generating again
+applies the answers. The export carries no link to the pull request, so none is shown.
 
 To run the local review UI against a deployed stack, configure the API URL and the AWS profile that has permission to
 invoke it:

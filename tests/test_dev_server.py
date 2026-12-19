@@ -3,7 +3,23 @@ from __future__ import annotations
 import pytest
 from botocore.credentials import Credentials
 
-from scripts.dev_server import _signed_request, _validate_api_url
+from scripts.dev_server import LEDGER_PATH, _get_route, _signed_request, _validate_api_url
+
+
+def test_only_the_job_status_and_ledger_question_reads_are_proxied() -> None:
+    job_id = "a" * 32
+    assert _get_route(f"/api/jobs/{job_id}") == f"/jobs/{job_id}"
+    assert _get_route("/api/ledgers/candidate-1/questions") == "/ledgers/candidate-1/questions"
+    for path in (f"/api/jobs/{job_id}/export", "/api/ledgers/candidate-1/answers", "/api/ledgers/Candidate/questions",
+                 "/api/ledgers/../questions", "/api/ledgers/candidate-1/questions/extra", "/api/ledgers/-x/questions",
+                 "/api/ledgers/" + "a" * 65 + "/questions", "/api/jobs", "/api/other"):
+        assert _get_route(path) is None
+
+
+def test_ledger_answers_are_the_only_ledger_write_that_is_routed() -> None:
+    assert LEDGER_PATH.fullmatch("/api/ledgers/candidate-1/answers")
+    assert not LEDGER_PATH.fullmatch("/api/ledgers/candidate-1/answers/")
+    assert not LEDGER_PATH.fullmatch("/api/ledgers/candidate-1")
 
 
 def test_validate_api_url_accepts_only_https_execute_api_endpoints() -> None:

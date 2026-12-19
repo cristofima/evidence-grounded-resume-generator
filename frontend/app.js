@@ -120,6 +120,11 @@ function makeStatementCard(index, title, evidenceIds, onRemove) {
 }
 
 function renderEvidenceDrawer(ids) {
+  renderEvidenceCards(ids);
+  renderAnswersInDrawer(ids);
+}
+
+function renderEvidenceCards(ids) {
   drawerEvidence.replaceChildren();
   const evidence = ids.map((id) => evidenceById.get(id)).filter(Boolean);
   if (evidence.length === 0) {
@@ -132,7 +137,7 @@ function renderEvidenceDrawer(ids) {
     head.append(node("h3", "evidence-title", record.title || "Untitled record"));
     head.append(node("span", "evidence-id", record.id));
     card.append(head);
-    card.append(node("p", "evidence-type", record.type || "Activity"));
+    card.append(node("p", "evidence-type", RECORD_TYPES[record.type] || record.type || "Activity"));
     if (record.description) card.append(node("p", "evidence-description", record.description));
 
     const details = node("div", "evidence-details");
@@ -352,6 +357,7 @@ async function pollJob(jobId) {
       const result = await responseJson(await fetch(job.resultUrl));
       renderResult(result, jobId);
       setStatus("The activity is ready. Review each statement and open its evidence drawer before export.", "success");
+      if (result.ledger && result.ledger.saved) await loadQuestions(DEFAULT_LEDGER);
       return;
     }
     setStatus(`Processing activity · ${job.status.replaceAll("_", " ").toLowerCase()}. This may take a few minutes.`);
@@ -375,6 +381,7 @@ async function submitJob(event) {
 
   submitButton.disabled = true;
   reviewSection.hidden = true;
+  questionsSection.hidden = true; // an answer saved while the job runs would make the job's own save of the ledger lose the race
   currentOutput = null;
   hideStatus();
   try {
@@ -388,6 +395,7 @@ async function submitJob(event) {
     };
     const vacancy = String(formData.get("vacancy") || "").trim();
     if (vacancy) payload.vacancy = vacancy;
+    payload.ledgerId = DEFAULT_LEDGER;
 
     setStatus("Creating a private job and preparing the upload.", "busy");
     const created = await api("/api/jobs", {
@@ -409,6 +417,7 @@ async function submitJob(event) {
     setStatus(error instanceof Error ? error.message : "The request could not be completed.", "error");
   } finally {
     submitButton.disabled = false;
+    renderQuestions();
   }
 }
 
@@ -451,7 +460,213 @@ async function exportMarkdown() {
   }
 }
 
+const DEFAULT_LEDGER = "default"; // one saved history per signed-in user; the user never names it
+const FRIENDLY_ERRORS = {
+  ledger_conflict: "Your saved answers changed while you were answering, for example because a job just finished. Reload the page and answer again.",
+  ledger_store_error: "Your saved answers could not be read or saved. Try again in a moment.",
+  invalid_ledger: "Your saved history is damaged and cannot be used.",
+};
+const KIND_LABELS = { figure: "Figure", scope: "Scope", attribution: "Attribution", period: "Period" };
+const RECORD_TYPES = { pull_request: "Pull request", commit: "Commit" };
+const questionsSection = document.querySelector("#questions-section");
+const questionsContent = document.querySelector("#questions-content");
+const questionsCount = document.querySelector("#questions-count");
+
+let ledgerId = null;
+let ledgerData = null;
+
+function friendlyError(error) {
+  const message = error instanceof Error ? error.message : "";
+  return FRIENDLY_ERRORS[message] || message || "The request could not be completed.";
+}
+
+function ledgerPath(id, route) {
+  return `/api/ledgers/${encodeURIComponent(id)}/${route}`;
+}
+
+function shownAnswer(answer) {
+  if (!answer) return "";
+  if (answer.exclude) return "Not your work";
+  if (Array.isArray(answer.range) && answer.range.length === 2) return `Excluded ${answer.range[0]} to ${answer.range[1]}`;
+  return answer.text || "No number";
+}
+
+function answeredFor(ids) {
+  if (!ledgerData) return [];
+  const wanted = new Set(ids);
+  const themes = new Set(
+    ledgerData.themes.filter((theme) => theme.evidenceIds.some((id) => wanted.has(id))).map((theme) => theme.id),
+  );
+  return ledgerData.questions.filter((question) => question.status === "answered"
+    && (wanted.has(question.anchorId) || (question.themeId && themes.has(question.themeId))));
+}
+
+function renderAnswersInDrawer(ids) {
+  const answered = answeredFor(ids);
+  if (answered.length === 0) return;
+  const block = node("section", "answers-block");
+  block.append(node("h3", "", "Your answers"));
+  answered.forEach((question) => {
+    const item = node("article", "answer-item");
+    if (question.anchor && question.anchor.title) item.append(node("p", "answer-about", question.anchor.title));
+    item.append(node("p", "answer-question", question.question));
+    item.append(node("p", "answer-text", shownAnswer(question.answer)));
+    block.append(item);
+  });
+  drawerEvidence.prepend(block);
+}
+
+function groupByTheme(questions) {
+  const groups = new Map();
+  questions.forEach((question) => {
+    const key = question.themeId || "";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(question);
+  });
+  return groups;
+}
+
+function answerRequest(item, card) {
+  return async () => {
+    const buttons = card.querySelectorAll("button");
+    const message = card.querySelector(".question-error");
+    message.textContent = "";
+    buttons.forEach((button) => { button.disabled = true; });
+    try {
+      const result = await api(ledgerPath(ledgerId, "answers"), {
+        method: "POST",
+        body: JSON.stringify({ answers: [item] }),
+      }, true);
+      if (result.error) {
+        message.textContent = (result.problems || [result.error]).join(" ");
+        return;
+      }
+      ledgerData = result;
+      renderQuestions();
+    } catch (error) {
+      message.textContent = friendlyError(error);
+    } finally {
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  };
+}
+
+function actionButton(card, label, item, className = "text-button") {
+  const button = node("button", className, label);
+  button.type = "button";
+  button.addEventListener("click", answerRequest(item, card));
+  return button;
+}
+
+function questionCard(question) {
+  const card = node("article", "statement question-card");
+  const head = node("div", "statement-head");
+  head.append(node("span", "statement-number", (KIND_LABELS[question.kind] || question.kind).toUpperCase()));
+  const headActions = node("div", "statement-actions");
+  if (evidenceById.has(question.anchorId)) addEvidenceButton(headActions, [question.anchorId], "View record");
+  head.append(headActions);
+  card.append(head);
+  const anchor = question.anchor;
+  if (anchor) {
+    const about = node("p", "question-about");
+    about.append(node("strong", "", anchor.title || "Untitled work"));
+    about.append(document.createTextNode(`\n${[anchor.repository, anchor.date].filter(Boolean).join(" · ")}`));
+    card.append(about);
+  }
+  card.append(node("p", "question-text", question.question));
+
+  const actions = node("div", "question-actions");
+  if (question.kind === "period") {
+    const from = node("input", "edit-control period-control");
+    const to = node("input", "edit-control period-control");
+    [from, to].forEach((input, index) => {
+      input.type = "month";
+      input.setAttribute("aria-label", index === 0 ? "First month to exclude" : "Last month to exclude");
+    });
+    const apply = node("button", "button button-secondary", "Exclude this period");
+    apply.type = "button";
+    apply.addEventListener("click", () => {
+      if (!from.value || !to.value) {
+        card.querySelector(".question-error").textContent = "Choose the first and the last month.";
+        return;
+      }
+      answerRequest({ id: question.id, range: [from.value, to.value] }, card)();
+    });
+    actions.append(from, to, apply);
+  } else {
+    const input = node("input", "edit-control");
+    input.maxLength = 300;
+    input.setAttribute("aria-label", `Your answer to ${question.id}`);
+    input.placeholder = question.kind === "figure" ? "A figure you can confirm" : "Your answer";
+    const save = node("button", "button button-secondary", "Save answer");
+    save.type = "button";
+    save.addEventListener("click", () => {
+      if (!input.value.trim()) {
+        card.querySelector(".question-error").textContent = "Write an answer, or use one of the other options.";
+        return;
+      }
+      answerRequest({ id: question.id, text: input.value.trim() }, card)();
+    });
+    actions.append(input, save);
+    if (question.kind === "figure") actions.append(actionButton(card, "No number", { id: question.id, text: "" }));
+    if (question.kind === "attribution") actions.append(actionButton(card, "Not my work", { id: question.id, exclude: true }));
+  }
+  actions.append(actionButton(card, "Skip", { id: question.id, skip: true }));
+  card.append(actions);
+  const error = node("p", "question-error", "");
+  error.setAttribute("role", "alert");
+  card.append(error);
+  return card;
+}
+
+function renderQuestions() {
+  questionsContent.replaceChildren();
+  questionsSection.hidden = !ledgerData;
+  if (!ledgerData) return;
+  const pending = ledgerData.questions.filter((question) => question.status === "pending");
+  questionsCount.textContent = `${pending.length} pending`;
+  if (pending.length === 0) {
+    questionsContent.append(node("p", "empty-state", "No questions are waiting. Answered ones appear beside the evidence they are about."));
+    return;
+  }
+  const names = new Map(ledgerData.themes.map((theme) => [theme.id, theme]));
+  groupByTheme(pending).forEach((questions, themeId) => {
+    const theme = names.get(themeId);
+    const group = node("section", "review-card theme-group");
+    group.append(node("h3", "", theme ? theme.name : "Other records"));
+    if (theme && theme.system) group.append(node("p", "section-label", theme.system));
+    const list = node("div", "statement-list");
+    questions.forEach((question) => list.append(questionCard(question)));
+    group.append(list);
+    questionsContent.append(group);
+  });
+}
+
+async function loadQuestions(id, quiet = false) {
+  ledgerId = id;
+  try {
+    ledgerData = await api(ledgerPath(id, "questions"));
+  } catch (error) {
+    ledgerData = null;
+    // Nothing is saved before the first job, which is not a problem to report.
+    if (!(quiet && error instanceof Error && error.message === "ledger_not_found")) setStatus(friendlyError(error), "error");
+  }
+  renderQuestions();
+}
+
+function regenerate() {
+  if (form.querySelector('button[type="submit"]').disabled) return;
+  if (!form.elements.activity.files[0]) {
+    setStatus("Choose the activity file again, then generate again to apply your answers.", "error");
+    form.elements.activity.focus();
+    return;
+  }
+  form.requestSubmit();
+}
+
 form.addEventListener("submit", submitJob);
+document.querySelector("#regenerate").addEventListener("click", regenerate);
+loadQuestions(DEFAULT_LEDGER, true);
 presentCheckbox.addEventListener("change", () => {
   endInput.disabled = presentCheckbox.checked;
   endInput.required = !presentCheckbox.checked;

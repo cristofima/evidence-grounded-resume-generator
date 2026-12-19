@@ -17,7 +17,20 @@ from botocore.awsrequest import AWSRequest
 
 FRONTEND_DIR = Path(__file__).resolve().parents[1] / "frontend"
 MAX_REQUEST_BYTES = 64 * 1024
+MAX_ANSWERS_BYTES = 32 * 1024
 JOB_ID_PATH = re.compile(r"^/api/jobs/([0-9a-f]{32})(/export)?$")
+LEDGER_PATH = re.compile(r"^/api/ledgers/([a-z0-9][a-z0-9-]{0,63})/(questions|answers)$")
+
+
+def _get_route(path: str) -> str | None:
+    """The upstream path of an allowed GET, or None; nothing else is ever proxied."""
+    job = JOB_ID_PATH.fullmatch(path)
+    if job and not job.group(2):
+        return f"/jobs/{job.group(1)}"
+    ledger = LEDGER_PATH.fullmatch(path)
+    if ledger and ledger.group(2) == "questions":
+        return f"/ledgers/{ledger.group(1)}/questions"
+    return None
 
 
 def _validate_api_url(value: str) -> str:
@@ -162,14 +175,14 @@ class DevServerHandler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urllib.parse.urlsplit(self.path)
         if path.path.startswith("/api/"):
-            match = JOB_ID_PATH.fullmatch(path.path)
-            if path.query or not match or match.group(2):
+            upstream = _get_route(path.path)
+            if path.query or upstream is None:
                 self._write_json(404, {"error": "route_not_found"})
                 return
             if not self._local_host_allowed():
                 self._write_json(403, {"error": "local_origin_required"})
                 return
-            self._proxy_api("GET", f"/jobs/{match.group(1)}", None)
+            self._proxy_api("GET", upstream, None)
             return
         if not self._local_host_allowed():
             self.send_error(403)
@@ -188,6 +201,12 @@ class DevServerHandler(SimpleHTTPRequestHandler):
             body = self._read_json(16 * 1024)
             if body is not None:
                 self._proxy_api("POST", "/jobs", body)
+            return
+        ledger = LEDGER_PATH.fullmatch(path.path)
+        if ledger and ledger.group(2) == "answers":
+            body = self._read_json(MAX_ANSWERS_BYTES)
+            if body is not None:
+                self._proxy_api("POST", f"/ledgers/{ledger.group(1)}/answers", body)
             return
         match = JOB_ID_PATH.fullmatch(path.path)
         if not match or not match.group(2):

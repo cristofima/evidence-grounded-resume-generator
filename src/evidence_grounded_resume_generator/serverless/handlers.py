@@ -20,10 +20,12 @@ from botocore.exceptions import ClientError
 
 from ..evidence.activity import InputError, MAX_BYTES
 from ..evidence.facts import CandidateFact
+from ..evidence.ledger import Ledger
 from ..models.bedrock import BedrockProvider
 from ..models.deadline import Deadline
 from .jobs import (
     JOB_TTL_SECONDS,
+    LEDGER_ID_PATTERN,
     JobRequestError,
     job_item,
     parse_job_request,
@@ -31,10 +33,11 @@ from .jobs import (
     run_job,
     validate_edited_output,
 )
-from .ledger_store import LedgerConflict, LedgerStore, LedgerStoreError
+from .ledger_store import LedgerConflict, LedgerStore, LedgerStoreError, StoredLedger
 
 MAX_JOB_BODY_BYTES = 16 * 1024
 MAX_EXPORT_BODY_BYTES = 64 * 1024
+MAX_ANSWERS_BODY_BYTES = 32 * 1024
 MAX_RESULT_BYTES = 2 * 1024 * 1024
 PRESIGNED_POST_SECONDS = 300
 PRESIGNED_GET_SECONDS = 60
@@ -180,8 +183,76 @@ def _export_job(event: dict[str, Any]) -> dict[str, Any]:
     return _response(200 if validation["exportAllowed"] else 422, validation)
 
 
+def _ledger_partition(event: dict[str, Any]) -> str | None:
+    """The caller's partition of the ledger named in the path, or None when the name cannot be a ledger ID."""
+    ledger_id = (event.get("pathParameters") or {}).get("ledgerId", "")
+    if not isinstance(ledger_id, str) or not re.fullmatch(LEDGER_ID_PATTERN, ledger_id):
+        return None
+    return f"{_caller(event)}#{ledger_id}"
+
+
+def _ledger_expiry(kept: bool) -> int | None:
+    """A kept ledger never expires; any other one expires with the job data, counted from this save."""
+    return None if kept else int(datetime.now(timezone.utc).timestamp()) + JOB_TTL_SECONDS
+
+
+def _questions_payload(ledger: Ledger, ledger_id: str) -> dict[str, Any]:
+    """What the review UI shows: each question with the theme of its record, and the themes that have records."""
+    owner = {i: theme.id for theme in ledger.themes for i in theme.evidence_ids}
+    return {
+        "ledgerId": ledger_id,
+        "themes": [{"id": t.id, "name": t.name, "system": t.system, "stage": t.stage,
+                    "evidenceIds": list(t.evidence_ids)} for t in ledger.themes if t.evidence_ids],
+        "questions": [{**q, "themeId": owner.get(q["anchorId"])} for q in ledger.questions],
+        "pending": len(ledger.pending()),
+    }
+
+
+def _stored_ledger(partition: str) -> StoredLedger | dict[str, Any]:
+    try:
+        stored = _ledger_store().load(partition)
+    except InputError:
+        return _response(422, {"error": "invalid_ledger"})
+    except (LedgerStoreError, ClientError):
+        return _response(500, {"error": "ledger_store_error"})
+    return stored if stored.revision is not None else _response(404, {"error": "ledger_not_found"})
+
+
+def _get_questions(event: dict[str, Any]) -> dict[str, Any]:
+    partition = _ledger_partition(event)
+    if partition is None:
+        return _response(404, {"error": "ledger_not_found"})
+    stored = _stored_ledger(partition)
+    if isinstance(stored, dict):
+        return stored
+    return _response(200, _questions_payload(stored.ledger, partition.split("#", 1)[1]))
+
+
+def _answer_questions(event: dict[str, Any]) -> dict[str, Any]:
+    partition = _ledger_partition(event)
+    if partition is None:
+        return _response(404, {"error": "ledger_not_found"})
+    payload = _request_body(event, MAX_ANSWERS_BODY_BYTES)
+    if not isinstance(payload, dict) or set(payload) != {"answers"}:
+        return _response(400, {"error": "invalid_request"})
+    stored = _stored_ledger(partition)
+    if isinstance(stored, dict):
+        return stored
+    try:
+        recorded = stored.ledger.apply_answers(payload["answers"])
+    except InputError as error:
+        return _response(422, {"error": "invalid_answers", "problems": error.problems})
+    try:
+        _ledger_store().save(partition, stored.ledger, stored.revision, _ledger_expiry(stored.kept))
+    except LedgerConflict:
+        return _response(409, {"error": "ledger_conflict"})
+    except (LedgerStoreError, ClientError):
+        return _response(500, {"error": "ledger_store_error"})
+    return _response(200, {"recorded": recorded, **_questions_payload(stored.ledger, partition.split("#", 1)[1])})
+
+
 def api_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
-    """Dispatch only the job routes; API Gateway enforces AWS_IAM authorization."""
+    """Dispatch only the job and ledger routes; API Gateway enforces AWS_IAM authorization."""
     method = event.get("httpMethod")
     resource = event.get("resource") or event.get("path", "")
     try:
@@ -191,6 +262,10 @@ def api_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             return _get_job(event)
         if method == "POST" and resource == "/jobs/{jobId}/export":
             return _export_job(event)
+        if method == "GET" and resource == "/ledgers/{ledgerId}/questions":
+            return _get_questions(event)
+        if method == "POST" and resource == "/ledgers/{ledgerId}/answers":
+            return _answer_questions(event)
         return _response(404, {"error": "route_not_found"})
     except JobRequestError as error:
         status = 413 if error.code == "request_too_large" else 400
@@ -252,10 +327,9 @@ def _process_claimed_upload(job_id: str, deadline: Deadline) -> None:
         return
     if store and stored:
         kept = stored.kept if request.keep_ledger is None else request.keep_ledger
-        expires_at = None if kept else int(datetime.now(timezone.utc).timestamp()) + JOB_TTL_SECONDS
         # The generation is done; a ledger that cannot be stored is reported, never a reason to run it again.
         try:
-            store.save(partition, stored.ledger, stored.revision, expires_at)
+            store.save(partition, stored.ledger, stored.revision, _ledger_expiry(kept))
             result["ledger"] = {"saved": True, "kept": kept, "themes": len(stored.ledger.themes),
                                 "pendingQuestions": len(stored.ledger.pending())}
         except LedgerConflict:

@@ -333,6 +333,22 @@ h1 em {
 .statement .edit-control { min-height: 42px; margin-bottom: 9px; }
 .statement textarea.edit-control { min-height: 79px; resize: vertical; line-height: 1.6; }
 .statement .quote-control { min-height: 40px; font-size: 11px; }
+.questions-note { margin: 0 0 16px; color: #748078; font-size: 11px; line-height: 1.55; }
+.question-about { margin: 0 0 8px; color: #68766d; font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.question-about strong { color: var(--ink); font-size: 13px; }
+.question-text { margin: 0 0 12px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.question-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.statement .question-actions .edit-control { flex: 1 1 220px; margin: 0; }
+.statement .question-actions .period-control { flex: 0 1 150px; }
+.question-error { min-height: 0; margin: 8px 0 0; color: #8c4c32; font-size: 11px; }
+.question-error:empty { display: none; }
+.theme-group + .theme-group { margin-top: 16px; }
+.answers-block { margin-bottom: 16px; padding: 14px; border: 1px solid #cfe0d6; border-radius: 9px; background: #f4faf6; }
+.answers-block h3 { margin: 0 0 10px; font: 10px var(--mono); color: var(--green-dark); text-transform: uppercase; }
+.answer-item + .answer-item { margin-top: 10px; }
+.answer-about { margin: 0 0 2px; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.answer-question { margin: 0 0 3px; color: #68766d; font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
+.answer-text { margin: 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
 .evidence-link {
   display: inline-flex;
   align-items: center;

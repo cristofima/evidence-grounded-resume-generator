@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Evidence ledger",
-  "description": "What one candidate's runs keep between runs: the cached triage, the themes with stable IDs, the records the clarify step has seen, the questions asked and the answers. IDs, grades, short phrases and candidate statements only; no evidence text.",
+  "description": "What one candidate's runs keep between runs: the cached triage, the themes with stable IDs, the records the clarify step has seen, the questions asked and the answers. IDs, grades, short phrases and candidate statements only, plus a cut title, repository alias and date beside each question so the candidate can recognise the work; no other evidence text.",
   "type": "object",
   "required": ["version", "triage", "themes", "clarified", "questions"],
   "additionalProperties": false,
@@ -68,6 +68,17 @@
           "kind": { "enum": ["figure", "scope", "attribution", "period"] },
           "anchorId": { "type": "string" },
           "question": { "type": "string", "maxLength": 300 },
+          "anchor": {
+            "description": "Which work the question is about, so the candidate can recognise it: the title (cut), the repository alias and the date of the anchor record. Set by code, never by a model.",
+            "type": "object",
+            "required": ["title", "repository", "date"],
+            "additionalProperties": false,
+            "properties": {
+              "title": { "type": "string", "maxLength": 120 },
+              "repository": { "type": "string", "maxLength": 80 },
+              "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }
+            }
+          },
           "status": { "enum": ["pending", "answered", "skipped"] },
           "answer": { "type": ["object", "null"] }
         }

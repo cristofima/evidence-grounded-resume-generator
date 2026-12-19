@@ -49,9 +49,9 @@ def test_stack_requires_iam_api_methods_and_ephemeral_private_storage(
         for resource in resources.values()
         if resource["Type"] == "AWS::ApiGateway::Method"
     ]
-    assert [method["HttpMethod"] for method in methods].count("GET") == 1
-    assert [method["HttpMethod"] for method in methods].count("POST") == 2
-    assert [method["HttpMethod"] for method in methods].count("OPTIONS") == 4
+    assert [method["HttpMethod"] for method in methods].count("GET") == 2
+    assert [method["HttpMethod"] for method in methods].count("POST") == 3
+    assert [method["HttpMethod"] for method in methods].count("OPTIONS") == 8
     assert all(
         method["AuthorizationType"] == "AWS_IAM"
         for method in methods
@@ -132,7 +132,7 @@ def test_global_profile_adds_the_regionless_model_arn_and_a_regional_profile_nee
         _synth(tmp_path_factory, model_id="us.anthropic.claude-sonnet-4-6")
 
 
-def test_ledger_table_expires_items_and_only_the_processor_can_use_it(
+def test_ledger_table_expires_items_and_only_the_two_ledger_functions_can_use_it(
     stack_template: dict[str, Any],
 ) -> None:
     resources = stack_template["Resources"]
@@ -153,13 +153,31 @@ def test_ledger_table_expires_items_and_only_the_processor_can_use_it(
         for statement in resource["Properties"]["PolicyDocument"]["Statement"]
         if ledgers[0] in json.dumps(statement["Resource"])
     ]
-    assert len(granted) == 1
-    assert sorted(granted[0]["Action"]) == [
-        "dynamodb:BatchWriteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"]
-    processor = next(
-        resource["Properties"]
+    assert len(granted) == 2  # the API Lambda that answers questions and the processor that learns them
+    for statement in granted:
+        assert sorted(statement["Action"]) == [
+            "dynamodb:BatchWriteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"]
+    functions = {
+        resource["Properties"]["Handler"].rsplit(".", 1)[1]: resource["Properties"]["Environment"]["Variables"]
         for resource in resources.values()
-        if resource["Type"] == "AWS::Lambda::Function"
-        and resource["Properties"]["Handler"].endswith("process_upload_handler")
-    )
-    assert "LEDGER_TABLE_NAME" in processor["Environment"]["Variables"]
+        if resource["Type"] == "AWS::Lambda::Function" and "Handler" in resource["Properties"]
+        and "Environment" in resource["Properties"]
+    }
+    assert {name for name, variables in functions.items() if "LEDGER_TABLE_NAME" in variables} == {
+        "api_handler", "process_upload_handler"}
+
+
+def test_ledger_routes_are_iam_authorized_and_the_api_lambda_gets_no_bedrock_access(
+    stack_template: dict[str, Any],
+) -> None:
+    resources = stack_template["Resources"]
+    paths = {name: resource["Properties"]["PathPart"] for name, resource in resources.items()
+             if resource["Type"] == "AWS::ApiGateway::Resource"}
+    assert {"ledgers", "{ledgerId}", "questions", "answers"} <= set(paths.values())
+    assert all(method["Properties"]["AuthorizationType"] == "AWS_IAM"
+               for method in resources.values()
+               if method["Type"] == "AWS::ApiGateway::Method" and method["Properties"]["HttpMethod"] != "OPTIONS")
+    assert not any("bedrock" in json.dumps(statement)
+                   for resource in resources.values() if resource["Type"] == "AWS::IAM::Policy"
+                   and "JobApi" in json.dumps(resource["Properties"]["Roles"])
+                   for statement in resource["Properties"]["PolicyDocument"]["Statement"])
