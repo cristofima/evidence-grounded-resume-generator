@@ -24,7 +24,9 @@
       "additionalProperties": false,
       "properties": {
         "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
-        "type": { "enum": ["commit", "pull_request"] },
+        "type": { "enum": ["commit", "pull_request", "adr"] },
+        "status": { "type": "string", "maxLength": 40 },
+        "diffStats": { "$ref": "#/$defs/diffStats" },
         "provider": { "type": "string", "maxLength": 40 },
         "repository": { "type": "string", "maxLength": 100 },
         "title": { "type": "string", "minLength": 1, "maxLength": 300 },
@@ -35,6 +37,15 @@
         "labels": { "type": "array", "maxItems": 30, "items": { "type": "string", "maxLength": 60 } },
         "files": { "type": "array", "maxItems": 200, "items": { "type": "string", "maxLength": 300 } },
         "issues": { "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/issue" } }
+      }
+    },
+    "diffStats": {
+      "type": "object",
+      "required": ["added", "removed"],
+      "additionalProperties": false,
+      "properties": {
+        "added": { "type": "integer", "minimum": 0 },
+        "removed": { "type": "integer", "minimum": 0 }
       }
     },
     "issue": {

@@ -1,0 +1,23 @@
+{
+  "profile": { "displayName": "Sample Engineer" },
+  "activities": [
+    { "id": "pr-601", "type": "pull_request", "provider": "github", "repository": "repo-alpha",
+      "title": "Replace the custom job scheduler with Amazon EventBridge Scheduler",
+      "description": "Removes the home-grown scheduler and its retry code and moves recurring jobs to Amazon EventBridge Scheduler, so the team no longer maintains its own timer service.",
+      "date": "2026-03-10", "labels": ["infrastructure"], "diffStats": { "added": 310, "removed": 1240 } },
+    { "id": "commit-6a1b2c", "type": "commit", "provider": "git", "repository": "repo-alpha",
+      "title": "Delete the custom scheduler module", "date": "2026-03-09", "parentId": "pr-601" },
+    { "id": "adr-repo-alpha-6a1b2c", "type": "adr", "provider": "git", "repository": "repo-alpha",
+      "title": "Use a managed scheduler instead of the custom one", "status": "Accepted",
+      "description": "# Use a managed scheduler instead of the custom one\n\nStatus: Accepted\n\n## Context\nThe custom scheduler needs its own retry and alarm code. Alternatives considered: keep it, or run cron on a container.\n\n## Decision\nUse Amazon EventBridge Scheduler for recurring jobs because it removes the code the team had to maintain.",
+      "date": "2026-03-09", "parentId": "pr-601" },
+    { "id": "pr-612", "type": "pull_request", "provider": "github", "repository": "repo-alpha",
+      "title": "Add structured logging and alarms for the nightly export",
+      "description": "Writes structured logs for each export step and adds CloudWatch alarms for failed runs.",
+      "date": "2026-05-18", "labels": ["observability"], "diffStats": { "added": 420, "removed": 35 } },
+    { "id": "pr-623", "type": "pull_request", "provider": "github", "repository": "repo-alpha",
+      "title": "Add a DynamoDB-backed idempotency layer for webhook handlers",
+      "description": "Stores a request key per delivery in DynamoDB so a repeated webhook is acknowledged without running twice.",
+      "date": "2026-07-02", "labels": ["backend"], "diffStats": { "added": 275, "removed": 12 } }
+  ]
+}

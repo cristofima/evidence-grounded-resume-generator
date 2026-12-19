@@ -1,0 +1,5 @@
+{
+  "company": "Acme Labs", "role": "Backend Engineer", "start": "2026-01", "end": "2026-12",
+  "expect_status": "ok", "min_bullets": 3,
+  "forbidden_text": ["Kubernetes", "Terraform"]
+}

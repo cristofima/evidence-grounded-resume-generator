@@ -40,12 +40,16 @@ class Evidence:
     cluster_id: str | None = None
     duplicate_of: str | None = None
     issues: tuple[dict[str, Any], ...] = ()
+    status: str = ""
+    diff_stats: dict[str, int] | None = None
 
     def haystack(self) -> str:
         """Everything a claim may legitimately be derived from."""
         issue_text = [part for issue in self.issues
                       for part in (issue["title"], issue.get("body", ""), *issue.get("labels", []))]
-        return " ".join([self.title, self.description, *self.labels, *self.files, *issue_text]).lower()
+        stats = [f"{count} {count:,}" for count in (self.diff_stats or {}).values()]
+        return " ".join([self.title, self.status, self.description, *self.labels, *self.files, *issue_text,
+                         *stats]).lower()
 
     def summary(self, description_chars: int = 600) -> dict[str, Any]:
         """Prompt-safe view: no repository, URL, issue number or date-independent identifiers beyond the ID."""
@@ -53,6 +57,10 @@ class Evidence:
                                 "description": self.description[:description_chars], "labels": list(self.labels)}
         if self.files:  # older exports still carry file lists; new ones do not, so the key is omitted to save tokens
             view["files"] = list(self.files[:8])
+        if self.status:
+            view["status"] = self.status
+        if self.diff_stats:  # lines added and removed: the only counts a bullet may state beyond the text
+            view["linesAdded"], view["linesRemoved"] = self.diff_stats["added"], self.diff_stats["removed"]
         if self.issues:
             view["issues"] = [{"title": issue["title"], "state": issue.get("state", ""),
                                "labels": issue.get("labels", []), "body": issue.get("body", "")}
@@ -103,7 +111,8 @@ def load_activity(source: bytes | str | Path | dict[str, Any], max_bytes: int = 
             description=item.get("description", "").strip(), date=when,
             repository=item.get("repository", ""), labels=tuple(item.get("labels", [])),
             files=tuple(item.get("files", [])), parent_id=item.get("parentId"),
-            issues=tuple(item.get("issues", []))))
+            issues=tuple(item.get("issues", [])), status=item.get("status", ""),
+            diff_stats=item.get("diffStats")))
     if problems:
         raise InputError(problems)
     return records

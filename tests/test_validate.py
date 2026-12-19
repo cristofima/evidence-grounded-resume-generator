@@ -203,3 +203,26 @@ def test_vacancy_only_skill_is_a_violation_but_evidenced_one_is_not():
 def test_user_supplied_figures_are_allowed():
     ctx = context("d1-clear-initiative", user_figures=["40%"])
     assert check(ctx, set_text("Built retrieval and improved recall by 40% through Amazon Bedrock")).ok
+
+
+def diff_stats_bullet(ctx, text, ids):
+    generation = {"professionalSummary": None, "skills": [], "warnings": [],
+                  "bullets": [{"text": text, "evidenceIds": ids, "confidence": "high"}]}
+    return validate_output(assemble(generation, ctx), ctx)
+
+
+@pytest.mark.parametrize("text", [
+    "Replaced a custom scheduler with Amazon EventBridge Scheduler, removing 1,240 lines of code",
+    "Replaced a custom scheduler with Amazon EventBridge Scheduler, removing 1240 lines of code",
+])
+def test_a_figure_matching_the_cited_diff_stats_is_allowed(text):
+    ctx = context("d13-adr-diff-stats")
+    assert "unsupported-figure" not in diff_stats_bullet(ctx, text, ["pr-601"]).codes
+
+
+def test_a_figure_that_differs_from_the_diff_stats_or_belongs_to_another_record_is_blocked():
+    ctx = context("d13-adr-diff-stats")
+    wrong = "Replaced a custom scheduler with Amazon EventBridge Scheduler, removing 1,500 lines of code"
+    assert "unsupported-figure" in diff_stats_bullet(ctx, wrong, ["pr-601"]).codes
+    other = "Added structured logging for the nightly export, removing 1,240 lines of code"
+    assert "unsupported-figure" in diff_stats_bullet(ctx, other, ["pr-612"]).codes
