@@ -77,10 +77,12 @@ REVIEW_SCHEMA = _obj({
 })
 
 # Questions for the candidate; code keeps only those tied to an eligible record (`evidence.facts.accept_questions`).
+ANSWER_KINDS = ("figure", "scope", "attribution", "period")
+MAX_QUESTION_CHARS = 300  # also the ledger schema's maxLength for a question, which a test keeps equal
 CLARIFY_SCHEMA = _obj({
     "questions": {"type": "array", "items": _obj({
         "anchorId": {"type": "string"},
-        "kind": {"enum": ["figure", "scope", "attribution", "period"]},
+        "kind": {"enum": list(ANSWER_KINDS)},
         "question": {"type": "string"},
     })},
 })
