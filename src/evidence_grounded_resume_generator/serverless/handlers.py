@@ -9,22 +9,27 @@ import os
 import re
 import uuid
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any
 from urllib.parse import unquote_plus
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from ..evidence.activity import InputError, MAX_BYTES
+from ..evidence.facts import CandidateFact
 from ..models.bedrock import BedrockProvider
 from .jobs import (
     JOB_TTL_SECONDS,
     JobRequestError,
     job_item,
     parse_job_request,
+    request_from_item,
     run_job,
     validate_edited_output,
 )
+from .ledger_store import LedgerConflict, LedgerStore
 
 MAX_JOB_BODY_BYTES = 16 * 1024
 MAX_EXPORT_BODY_BYTES = 64 * 1024
@@ -38,6 +43,16 @@ UPLOAD_KEY = re.compile(r"^uploads/([0-9a-f]{32})/activity\.json$")
 
 def _table() -> Any:
     return boto3.resource("dynamodb").Table(os.environ["JOBS_TABLE_NAME"])
+
+
+@lru_cache(maxsize=1)
+def _dynamodb_client() -> Any:
+    """One client per Lambda environment, reused by warm invocations; standard retries with backoff."""
+    return boto3.client("dynamodb", config=Config(retries={"mode": "standard", "max_attempts": 5}))
+
+
+def _ledger_store() -> LedgerStore:
+    return LedgerStore(_dynamodb_client(), os.environ["LEDGER_TABLE_NAME"])
 
 
 def _s3_client() -> Any:
@@ -145,18 +160,12 @@ def _export_job(event: dict[str, Any]) -> dict[str, Any]:
     if len(activity) > MAX_BYTES:
         return _response(422, {"error": "invalid_activity"})
 
-    request = parse_job_request({
-        "company": item["company"],
-        "role": item["role"],
-        "start": item["start"],
-        "end": item["end"],
-        "strategy": item["strategy"],
-        **({"vacancy": item["vacancy"]} if item.get("vacancy") else {}),
-    })
+    request = request_from_item(item)
     triage = result.get("triage")
     if triage is not None and not isinstance(triage, dict):
         raise ValueError("stored triage must be an object")
-    validation = validate_edited_output(activity, request, triage, payload["output"], job_id)
+    facts = tuple(CandidateFact.from_dict(fact) for fact in result.get("candidateFacts", []))
+    validation = validate_edited_output(activity, request, triage, payload["output"], job_id, facts)
     return _response(200 if validation["exportAllowed"] else 422, validation)
 
 
@@ -209,20 +218,22 @@ def _process_claimed_upload(job_id: str) -> None:
         _set_job_status(job_id, "FAILED", error_code="job_not_found")
         return
     try:
-        request = parse_job_request({
-            "company": item["company"],
-            "role": item["role"],
-            "start": item["start"],
-            "end": item["end"],
-            "strategy": item["strategy"],
-            **({"vacancy": item["vacancy"]} if item.get("vacancy") else {}),
-        })
+        request = request_from_item(item)
+        store = _ledger_store() if request.ledger_id else None
+        ledger, revision = store.load(request.ledger_id) if store and request.ledger_id else (None, None)
         result = run_job(body, request, BedrockProvider(
             os.environ["BEDROCK_MODEL_ID"], region=os.environ.get("AWS_REGION", "us-east-1"),
-            extra_fields=json.loads(os.environ.get("BEDROCK_EXTRA_FIELDS", "{}"))), job_id)
+            extra_fields=json.loads(os.environ.get("BEDROCK_EXTRA_FIELDS", "{}"))), job_id, ledger)
     except InputError:
         _set_job_status(job_id, "REJECTED", error_code="invalid_activity")
         return
+    if store and ledger is not None and request.ledger_id:
+        expires_at = None if request.keep_ledger else int(datetime.now(timezone.utc).timestamp()) + JOB_TTL_SECONDS
+        try:
+            store.save(request.ledger_id, ledger, revision, expires_at)
+            result["ledger"] = {"saved": True, "themes": len(ledger.themes), "pendingQuestions": len(ledger.pending())}
+        except LedgerConflict:
+            result["ledger"] = {"saved": False, "error": "ledger_conflict"}
 
     result_key = f"{RESULT_PREFIX}/{job_id}.json"
     _s3_client().put_object(
