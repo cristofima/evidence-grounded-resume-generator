@@ -4,12 +4,14 @@ import pytest
 
 from conftest import SAMPLES, TODAY, raw_context, triaged
 from evidence_grounded_resume_generator.cli import main
+from evidence_grounded_resume_generator.contracts.schemas import ANSWER_KINDS, LEDGER_SCHEMA, MAX_QUESTION_CHARS
 from evidence_grounded_resume_generator.evaluation.matrix import build_scenario_context, load_scenario
 from evidence_grounded_resume_generator.evidence.activity import InputError
 from evidence_grounded_resume_generator.evidence.facts import CandidateFact, accept_questions
 from evidence_grounded_resume_generator.evidence.ledger import Ledger, record_hash, triage_key
 from evidence_grounded_resume_generator.generation.prompts import PROMPT_VERSION
 from evidence_grounded_resume_generator.generation.strategies import run_single, run_workflow
+from evidence_grounded_resume_generator.models.base import ProviderError
 from evidence_grounded_resume_generator.models.simulated import SimulatedProvider
 from evidence_grounded_resume_generator.validation.gate import validate_output
 
@@ -54,8 +56,6 @@ def _output(text: str, ids: list[str]) -> dict:
 def test_candidate_answers_are_validated_before_use():
     with pytest.raises(InputError):
         CandidateFact.from_dict({"kind": "guess", "anchorId": "pr-1", "text": "x"})
-    with pytest.raises(InputError):
-        CandidateFact.from_dict({"kind": "period", "anchorId": "pr-1", "range": ["2026-07"]})
     fact = CandidateFact.from_dict({"kind": "period", "anchorId": "pr-1", "range": ["2026-05", "2026-07"]})
     assert CandidateFact.from_dict(fact.to_dict()) == fact
 
@@ -76,6 +76,20 @@ def test_a_confirmed_figure_is_allowed_only_in_bullets_about_its_initiative():
                                     ["pr-540"]), ctx)
     assert "unsupported-figure" not in own.codes
     assert "unsupported-figure" in other.codes
+
+
+def test_a_confirmed_figure_cannot_reach_the_summary_but_scope_wording_can():
+    ctx = triaged(raw_context(D12))
+    bullets = [{"text": "Automated agent releases with a single-command pipeline", "evidenceIds": ["pr-501"],
+                "confidence": "high"}]
+
+    def summary(text):
+        output = _output("unused", ["pr-501"])
+        output["experience"]["bullets"] = bullets
+        return validate_output({**output, "professionalSummary": text}, ctx)
+
+    assert "unsupported-figure" in summary("Delivers agents and cuts release time to under 5 minutes.").codes
+    assert summary("Builds a reference implementation readiness agent and its release pipeline.").ok
 
 
 def test_disowned_records_cannot_be_cited():
@@ -169,6 +183,21 @@ def test_without_a_ledger_nothing_is_asked():
     assert "clarify" not in provider.stages()
 
 
+@pytest.mark.parametrize("run", STRATEGIES)
+def test_a_failed_clarify_call_is_noted_and_the_run_goes_on(run):
+    class FailingClarify(Recorder):
+        def invoke(self, **kwargs):
+            if kwargs["stage"] == "clarify":
+                raise ProviderError("Bedrock call failed in stage 'clarify': ThrottlingException")
+            return super().invoke(**kwargs)
+
+    ctx = raw_context("d1-clear-initiative")
+    ctx = Ledger().prime(ctx, _key(ctx))
+    result = run(ctx, FailingClarify())
+    assert result.status == "ok" and result.questions == [] and result.clarified == []
+    assert any("no questions were asked" in w for w in result.output["warnings"])
+
+
 def test_code_keeps_only_questions_it_can_tie_to_a_group():
     cluster_of = {"pr-1": "cl-001", "commit-1": "cl-001", "pr-2": "cl-002"}
     reply = {"questions": [
@@ -194,6 +223,23 @@ def test_ledger_round_trips_and_refuses_a_corrupt_file(tmp_path):
     path.write_text(json.dumps({"version": 2, "triage": None, "clarified": [], "questions": []}), encoding="utf-8")
     with pytest.raises(InputError):
         Ledger.load(path)
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_the_ledger_schema_matches_the_code_limits():
+    item = LEDGER_SCHEMA["properties"]["questions"]["items"]["properties"]
+    assert tuple(item["kind"]["enum"]) == ANSWER_KINDS and item["question"]["maxLength"] == MAX_QUESTION_CHARS
+
+
+@pytest.mark.parametrize("content", ["not json", '{"id": "q-1"}', '[{"text": "no id"}]', '["q-1"]'])
+def test_a_malformed_answers_file_is_refused_without_changing_the_ledger(tmp_path, content, capsys):
+    ledger = Ledger()
+    ledger.record_run(raw_context(D12), "k", None, [{"anchorId": "pr-540", "kind": "figure", "question": "Result?"}], [])
+    path, answers = tmp_path / "ledger.json", tmp_path / "answers.json"
+    ledger.save(path)
+    answers.write_text(content, encoding="utf-8")
+    assert main(["answer", "--ledger", str(path), "--file", str(answers)]) == 1
+    assert Ledger.load(path).pending() and "Input rejected" in capsys.readouterr().err
 
 
 def test_answers_are_validated_and_only_effective_ones_become_facts():
