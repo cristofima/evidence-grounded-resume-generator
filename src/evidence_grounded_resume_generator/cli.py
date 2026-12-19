@@ -189,13 +189,7 @@ def cmd_answer(args: argparse.Namespace) -> int:
     ledger = Ledger.load(path)
     if args.file:
         items = _answers_file(Path(args.file))
-        for item in items:
-            if item.get("skip"):
-                ledger.answer(item["id"], skip=True)
-            else:
-                ledger.answer(item["id"], text=item.get("text", ""), exclude=bool(item.get("exclude")),
-                              period=item.get("range"))
-        count = len(items)
+        count = ledger.apply_answers(items)
     elif args.id:
         _apply_answer(ledger, args.id, " ".join(args.text or []))
         count = 1

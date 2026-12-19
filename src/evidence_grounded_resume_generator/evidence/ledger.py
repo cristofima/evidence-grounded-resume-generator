@@ -7,6 +7,7 @@ never evidence text; it lives in a local file the user keeps out of version cont
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -166,3 +167,27 @@ class Ledger:
                                         "exclude": exclude, "range": period})
         question.update(status="answered", answer=fact.to_dict())
         return question
+
+    def apply_answers(self, items: Any) -> int:
+        """Apply a list of answers, `{id, text | exclude | range | skip}` each, as the CLI file and the API carry them.
+
+        Nothing changes unless every item is valid, so a rejected request leaves the ledger as it was.
+        """
+        if not isinstance(items, list):
+            raise InputError(["expected a list of answers"])
+        problems = [f"answer {n} needs a string id" for n, item in enumerate(items, start=1)
+                    if not isinstance(item, dict) or not isinstance(item.get("id"), str)]
+        if problems:
+            raise InputError(problems)
+        before = copy.deepcopy(self.questions)
+        try:
+            for item in items:
+                if item.get("skip"):
+                    self.answer(item["id"], skip=True)
+                else:
+                    self.answer(item["id"], text=item.get("text", ""), exclude=bool(item.get("exclude")),
+                                period=item.get("range"))
+        except InputError:
+            self.questions = before
+            raise
+        return len(items)
