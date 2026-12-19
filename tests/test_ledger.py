@@ -127,6 +127,15 @@ def test_only_new_or_changed_records_are_triaged_again():
     assert result.status == "ok" and ledger.hashes["pr-180"] != "changed"
 
 
+def test_widening_the_period_triages_only_the_new_months():
+    ledger = Ledger()
+    _run_with_ledger(ledger, "d1-clear-initiative", end="2026-08")
+    result, provider = _run_with_ledger(ledger, "d1-clear-initiative")
+    triage_payloads = [user for stage, user in provider.calls if stage == "triage"]
+    assert len(triage_payloads) == 1 and '"pr-155"' in triage_payloads[0] and '"pr-142"' not in triage_payloads[0]
+    assert result.status == "ok" and {"pr-142", "pr-155"} <= set(ledger.hashes)
+
+
 def test_another_model_or_prompt_version_invalidates_the_saved_triage():
     ledger = Ledger()
     _run_with_ledger(ledger, "d1-clear-initiative")
