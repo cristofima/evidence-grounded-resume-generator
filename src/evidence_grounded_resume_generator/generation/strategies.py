@@ -148,7 +148,7 @@ def assign_themes(meter: Meter, provider: ModelProvider, ctx: RunContext) -> Run
         wanted = {c.id for c in unplaced}
         try:
             reply = _call(meter, provider, ctx, "themes", {
-                "focus": ctx.focus, "themes": [t.brief() for t in themes],
+                "focus": ctx.focus, "themes": [t.brief() for t in themes if t.evidence_ids],
                 "clusters": [c for c in ctx.payload()["clusters"] if c["id"] in wanted]})
             placed, created = accept_assignments(reply, unplaced, themes)
             assigned, themes = assigned | placed, (*themes, *created)
