@@ -3,8 +3,11 @@
 This guide deploys the CDK stack in `infra/`, runs the review UI against it and removes everything afterwards. Use synthetic
 data only (`samples/`); do not upload a real export to a stack you are testing.
 
-> **Status.** The stack synthesizes and its offline tests pass. The commands below have not been run end to end against a real
-> account yet, so treat the verification and cleanup checks as the first thing to confirm and report back.
+> **Status.** The stack synthesizes and its offline tests pass. On 2026-12-20 it was deployed once to a real account and the
+> API journey ran with a synthetic file (job, result, Markdown export, ledger questions kept across separate requests). The
+> browser journey, an inference-profile model, the Lambda time limit and the destroy step have not been verified yet.
+> On Windows, if `npm run deploy` fails with EPERM while staging assets, run
+> `npx cdk deploy -o $env:TEMP\cdk-out ...` instead.
 
 ## What gets created
 
