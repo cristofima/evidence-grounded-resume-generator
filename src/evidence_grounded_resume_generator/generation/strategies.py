@@ -89,6 +89,23 @@ def review_draft(meter: Meter, provider: ModelProvider, ctx: RunContext, generat
     return _call(meter, provider, ctx, "reviewer", review)
 
 
+def prune_analysis(analysis: dict[str, Any], ctx: RunContext) -> dict[str, Any]:
+    """Keep only the evidence IDs the analyst may cite, and the themes that still cite one."""
+    valid = ctx.allowed_ids
+    clusters = [{**c, "evidenceIds": [i for i in c["evidenceIds"] if i in valid]} for c in analysis["clusters"]]
+    analysis["clusters"] = [c for c in clusters if c["evidenceIds"]]
+    return analysis
+
+
+def review_and_gate(meter: Meter, reviewer: ModelProvider, ctx: RunContext,
+                    draft: dict[str, Any]) -> tuple[dict[str, Any], Report, list[str]]:
+    """The reviewer's verdict on a draft next to the gate's report, and the issues a revision must address."""
+    review = review_draft(meter, reviewer, ctx, draft)
+    report = validate_output(assemble(draft, ctx), ctx)
+    issues = [str(i) for i in report.violations] + [i["problem"] for i in review["issues"]]
+    return {"verdict": review["verdict"], "issues": review["issues"], "gateClean": report.ok}, report, issues
+
+
 def triage_context(meter: Meter, provider: ModelProvider, ctx: RunContext) -> RunContext:
     """Shared first step of both architectures: model calls judge the candidate records, code applies the result.
 
@@ -264,11 +281,7 @@ def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvid
         payload = ctx.payload()
         ctx, result.questions, result.clarified = ask_candidate(meter, provider, ctx, payload)
         analysis = _call(meter, provider, ctx, "analyst", payload)
-        valid = ctx.allowed_ids
-        analysis["clusters"] = [
-            {**c, "evidenceIds": [i for i in c["evidenceIds"] if i in valid]} for c in analysis["clusters"]]
-        analysis["clusters"] = [c for c in analysis["clusters"] if c["evidenceIds"]]
-        result.themes = analysis
+        result.themes = prune_analysis(analysis, ctx)
 
         branches: dict[str, Callable[[], dict[str, Any]]] = {
             "skills": lambda: _call(meter, provider, ctx, "skills", payload)}
@@ -283,15 +296,12 @@ def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvid
             writer_payload["rankings"] = parts["relevance"]
         draft = _call(meter, provider, ctx, "writer", writer_payload)
 
-        review = review_draft(meter, reviewer or provider, ctx, draft)
+        review, report, issues = review_and_gate(meter, reviewer or provider, ctx, draft)
         result.first_draft = assemble(draft, ctx)
-        report = validate_output(result.first_draft, ctx)
-        result.review = {"verdict": review["verdict"], "issues": review["issues"],
-                         "gateClean": report.ok}
+        result.review = review
         result.first_pass_clean = report.ok and review["verdict"] == "pass"
         result.first_pass_codes = sorted(report.codes)
         if not result.first_pass_clean:
-            issues = [str(i) for i in report.violations] + [i["problem"] for i in review["issues"]]
             draft = _call(meter, provider, ctx, "writer-revision",
                           {**writer_payload, "revision_issues": issues, "previous": draft}, prompt_stage="writer")
         return _finish(result, ctx, started, draft)

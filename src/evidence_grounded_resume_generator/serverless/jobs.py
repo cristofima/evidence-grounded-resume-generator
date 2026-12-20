@@ -10,12 +10,12 @@ from typing import Any, Sequence
 from jsonschema import Draft202012Validator
 
 from ..evidence.activity import InputError, load_activity, parse_period
-from ..evidence.context import MAX_TRIAGE_BATCHES, build_context, bullet_ceiling_problem
+from ..evidence.context import MAX_TRIAGE_BATCHES, RunContext, build_context, bullet_ceiling_problem
 from ..evidence.facts import CandidateFact
 from ..evidence.ledger import Ledger, triage_key
 from ..evidence.triage import Triage
 from ..generation.prompts import triage_prompt_hash
-from ..generation.strategies import STRATEGIES, run_workflow
+from ..generation.strategies import STRATEGIES, RunResult, run_workflow
 from ..models.base import ModelProvider
 from ..markdown import to_markdown
 from ..validation.gate import validate_output
@@ -135,14 +135,20 @@ def run_job(activity_json: bytes, request: JobRequest, provider: ModelProvider, 
     result = run_workflow(context, provider, reviewer) if reviewer else STRATEGIES[request.strategy](context, provider)
     if ledger:
         ledger.record_run(context, key, result.triage, result.questions, result.clarified, result.ledger_themes)
+    return result_payload(result, context, facts, reviewer.model_id if reviewer else None, options["max_triage_batches"])
+
+
+def result_payload(result: RunResult, context: RunContext, facts: Sequence[CandidateFact],
+                   reviewer_model: str | None, max_triage_batches: int) -> dict[str, Any]:
+    """The saved result of a job, shared by the in-process run and the state machine's last step."""
     reviewed_context = context.with_triage(result.triage) if result.triage else context
     data = result.to_dict()
     data["evidence"] = [record.summary() for record in reviewed_context.evidence.values()]
     data["candidateFacts"] = [fact.to_dict() for fact in facts]
     data["options"] = {"focus": context.focus, "maxBullets": context.max_bullets,
-                       "maxTriageBatches": options["max_triage_batches"]}
-    if reviewer:
-        data["reviewerModel"] = reviewer.model_id
+                       "maxTriageBatches": max_triage_batches}
+    if reviewer_model:
+        data["reviewerModel"] = reviewer_model
     data["exportAllowed"] = bool(result.status == "ok" and result.report and result.report.ok)
     return data
 

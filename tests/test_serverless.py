@@ -123,6 +123,10 @@ class FakeS3:
     def put_object(self, **kwargs: Any) -> None:
         self.objects[kwargs["Key"]] = kwargs
 
+    def list_objects_v2(self, *, Bucket: str, Prefix: str, MaxKeys: int = 1000) -> dict[str, Any]:
+        keys = sorted(key for key in self.objects if key.startswith(Prefix))[:MaxKeys]
+        return {"KeyCount": len(keys), "Contents": [{"Key": key} for key in keys]}
+
 
 @pytest.fixture
 def aws_fakes(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeTable, FakeS3, list[str]]:

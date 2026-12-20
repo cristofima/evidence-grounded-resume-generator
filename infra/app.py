@@ -35,6 +35,7 @@ ResumeEvidenceStack(
     extra_fields=extra_fields,
     reviewer_model_id=reviewer_model_id,
     routed_regions=routed,
+    step_functions=str(app.node.try_get_context("stepFunctions")).lower() == "true",
     allowed_origin=allowed_origin,
     lambda_asset_path=build_path / asset_name,
     env=Environment(account=account, region=region),

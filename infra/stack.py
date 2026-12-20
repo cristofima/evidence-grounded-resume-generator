@@ -15,11 +15,15 @@ from aws_cdk import (
 from aws_cdk import (
     aws_apigateway as apigateway,
     aws_dynamodb as dynamodb,
+    aws_events as events,
+    aws_events_targets as targets,
     aws_iam as iam,
     aws_lambda as lambda_,
     aws_logs as logs,
     aws_s3 as s3,
     aws_s3_notifications as s3_notifications,
+    aws_stepfunctions as sfn,
+    aws_stepfunctions_tasks as tasks,
 )
 from constructs import Construct
 
@@ -66,6 +70,7 @@ class ResumeEvidenceStack(Stack):
         lambda_asset_path: Path,
         reviewer_model_id: str | None = None,
         routed_regions: Sequence[str] = (),
+        step_functions: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -112,6 +117,7 @@ class ResumeEvidenceStack(Stack):
             lifecycle_rules=[
                 s3.LifecycleRule(prefix="uploads/", expiration=Duration.days(7)),
                 s3.LifecycleRule(prefix="results/", expiration=Duration.days(7)),
+                s3.LifecycleRule(prefix="runs/", expiration=Duration.days(7)),
                 s3.LifecycleRule(abort_incomplete_multipart_upload_after=Duration.days(1)),
             ],
             auto_delete_objects=True,
@@ -218,6 +224,11 @@ class ResumeEvidenceStack(Stack):
             s3_notifications.LambdaDestination(processor),
             s3.NotificationKeyFilter(prefix="uploads/", suffix="/activity.json"),
         )
+        if step_functions:
+            self._workflow_state_machine(
+                jobs=jobs, uploads=uploads, processor=processor, model_id=model_id, extra_fields=extra_fields,
+                reviewer_model_id=reviewer_model_id, routed_regions=routed_regions,
+                asset=lambda_.Code.from_asset(str(lambda_asset_path)))
 
         api = apigateway.RestApi(
             self,
@@ -280,3 +291,120 @@ class ResumeEvidenceStack(Stack):
         CfnOutput(self, "JobsTableName", value=jobs.table_name)
         CfnOutput(self, "LedgersTableName", value=ledgers.table_name)
         CfnOutput(self, "UploadBucketName", value=uploads.bucket_name)
+
+    def _workflow_state_machine(
+        self,
+        *,
+        jobs: dynamodb.Table,
+        uploads: s3.Bucket,
+        processor: lambda_.Function,
+        model_id: str,
+        extra_fields: dict[str, Any],
+        reviewer_model_id: str | None,
+        routed_regions: Sequence[str],
+        asset: lambda_.Code,
+    ) -> None:
+        """The specialized workflow as a state machine (#17): one Lambda step per model stage, evidence in S3."""
+        environment = {
+            "JOBS_TABLE_NAME": jobs.table_name,
+            "UPLOAD_BUCKET": uploads.bucket_name,
+            "BEDROCK_MODEL_ID": model_id,
+            "BEDROCK_EXTRA_FIELDS": json.dumps(extra_fields),
+            **({"BEDROCK_REVIEWER_MODEL_ID": reviewer_model_id} if reviewer_model_id else {}),
+        }
+        step_function = lambda_.Function(
+            self,
+            "WorkflowSteps",
+            runtime=lambda_.Runtime.PYTHON_3_11,
+            handler="evidence_grounded_resume_generator.serverless.workflow_steps.step_handler",
+            code=asset,
+            timeout=Duration.minutes(10),
+            memory_size=1024,
+            environment=environment,
+            log_group=logs.LogGroup(
+                self, "WorkflowStepsLogs", retention=logs.RetentionDays.ONE_WEEK, removal_policy=RemovalPolicy.DESTROY),
+        )
+        step_function.add_to_role_policy(iam.PolicyStatement(
+            actions=["dynamodb:GetItem", "dynamodb:UpdateItem"], resources=[jobs.table_arn]))
+        step_function.add_to_role_policy(iam.PolicyStatement(
+            actions=["s3:GetObject"], resources=[uploads.arn_for_objects("uploads/*")]))
+        step_function.add_to_role_policy(iam.PolicyStatement(
+            actions=["s3:GetObject", "s3:PutObject"], resources=[uploads.arn_for_objects("runs/*")]))
+        step_function.add_to_role_policy(iam.PolicyStatement(
+            actions=["s3:PutObject"], resources=[uploads.arn_for_objects("results/*")]))
+        step_function.add_to_role_policy(iam.PolicyStatement(
+            actions=["s3:ListBucket"], resources=[uploads.bucket_arn],
+            conditions={"StringLike": {"s3:prefix": ["runs/*"]}}))
+        for invoked in dict.fromkeys(filter(None, (model_id, reviewer_model_id))):
+            for statement in bedrock_invoke_statements(invoked, routed_regions):
+                step_function.add_to_role_policy(statement)
+
+        job = sfn.JsonPath.string_at("$.jobId")
+
+        def task(name: str, step: str, result_path: str | None = None, **extra: Any) -> tasks.LambdaInvoke:
+            invoke = tasks.LambdaInvoke(
+                self, name, lambda_function=step_function, payload_response_only=True,
+                payload=sfn.TaskInput.from_object({"jobId": job, "step": step, **extra}),
+                result_path=result_path or sfn.JsonPath.DISCARD)
+            # A model or service failure may not repeat; a time limit or an invalid upload always would.
+            invoke.add_retry(
+                errors=["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException",
+                        "Lambda.TooManyRequestsException", "ProviderError", "StructuredOutputError"],
+                max_attempts=1, interval=Duration.seconds(10))
+            return invoke
+
+        failed = tasks.LambdaInvoke(
+            self, "RecordFailure", lambda_function=step_function, payload_response_only=True,
+            result_path=sfn.JsonPath.DISCARD,
+            payload=sfn.TaskInput.from_object({
+                "jobId": job, "step": "fail",
+                "error": sfn.JsonPath.json_to_string(sfn.JsonPath.object_at("$.errorInfo"))}),
+        ).next(sfn.Fail(self, "WorkflowFailed", error="WorkflowFailed"))
+
+        def guarded(state: Any) -> Any:
+            state.add_catch(failed, result_path="$.errorInfo")
+            return state
+
+        triage = sfn.Map(
+            self, "TriageBatches", items_path="$.batches", max_concurrency=4, result_path=sfn.JsonPath.DISCARD,
+            item_selector={"jobId": job, "step": "triage", "batch": sfn.JsonPath.string_at("$$.Map.Item.Value")},
+        ).item_processor(tasks.LambdaInvoke(
+            self, "TriageBatch", lambda_function=step_function, payload_response_only=True,
+            payload=sfn.TaskInput.from_object({
+                "jobId": job, "step": "triage", "batch": sfn.JsonPath.string_at("$.batch")}),
+            result_path=sfn.JsonPath.DISCARD))
+        finish = guarded(task("Finish", "finish"))
+        writing = sfn.Parallel(self, "SkillsAndRelevance", result_path=sfn.JsonPath.DISCARD)
+        writing.branch(task("Skills", "skills"))
+        writing.branch(task("Relevance", "relevance"))
+
+        review = guarded(task("Reviewer", "reviewer", "$.review"))
+        definition = (
+            guarded(task("Prepare", "prepare", "$"))
+            .next(guarded(triage))
+            .next(guarded(task("TriageMerge", "merge", "$.merge", batches=sfn.JsonPath.list_at("$.batches"))))
+            .next(sfn.Choice(self, "EnoughEvidence")
+                  .when(sfn.Condition.string_equals("$.merge.status", "ok"),
+                        guarded(task("Analyst", "analyst"))
+                        .next(guarded(writing))
+                        .next(guarded(task("Writer", "writer")))
+                        .next(review)
+                        .next(sfn.Choice(self, "NeedsRevision")
+                              .when(sfn.Condition.boolean_equals("$.review.clean", True), finish)
+                              .otherwise(guarded(task("Revision", "revision")).next(finish))))
+                  .otherwise(finish)))
+        machine = sfn.StateMachine(
+            self, "WorkflowStateMachine", definition_body=sfn.DefinitionBody.from_chainable(definition),
+            timeout=Duration.hours(1))
+        # An execution that ends without reaching its failure step (timeout, abort) would leave the job processing.
+        events.Rule(
+            self, "WorkflowEnded",
+            event_pattern=events.EventPattern(
+                source=["aws.states"], detail_type=["Step Functions Execution Status Change"],
+                detail={"stateMachineArn": [machine.state_machine_arn], "status": ["FAILED", "TIMED_OUT", "ABORTED"]}),
+            targets=[targets.LambdaFunction(step_function, event=events.RuleTargetInput.from_object({
+                "jobId": events.EventField.from_path("$.detail.name"), "step": "fail",
+                "error": events.EventField.from_path("$.detail.status")}))])
+        processor.add_environment("WORKFLOW_STATE_MACHINE_ARN", machine.state_machine_arn)
+        machine.grant_start_execution(processor)
+        CfnOutput(self, "WorkflowStateMachineArn", value=machine.state_machine_arn)
