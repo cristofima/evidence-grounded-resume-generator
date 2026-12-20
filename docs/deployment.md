@@ -3,8 +3,11 @@
 This guide deploys the CDK stack in `infra/`, runs the review UI against it and removes everything afterwards. Use synthetic
 data only (`samples/`); do not upload a real export to a stack you are testing.
 
-> **Status.** The stack synthesizes and its offline tests pass. The commands below have not been run end to end against a real
-> account yet, so treat the verification and cleanup checks as the first thing to confirm and report back.
+> **Status.** The stack synthesizes and its offline tests pass. On 2026-12-20 it was deployed once to a real account and the
+> API journey ran with a synthetic file (job, result, Markdown export, ledger questions kept across separate requests). The
+> browser journey, an inference-profile model, the Lambda time limit and the destroy step have not been verified yet.
+> On Windows, if `npm run deploy` fails with EPERM while staging assets, run
+> `npx cdk deploy -o $env:TEMP\cdk-out ...` instead.
 
 ## What gets created
 
@@ -46,7 +49,10 @@ Set-Location ..
 
 Context values: `bedrockModelId` (default `openai.gpt-oss-120b-1:0`), `bedrockReviewerModelId` (optional, the workflow
 reviewer), `bedrockRoutedRegions` (Regions an inference profile routes to; `us.*` defaults to `us-east-1`, `us-east-2` and
-`us-west-2`), `allowedOrigin` (the CORS origin of the UI, default `http://localhost:5173`). CDK asks you to approve the IAM
+`us-west-2`), `allowedOrigin` (the CORS origin of the UI, default `http://localhost:5173`) and `stepFunctions=true` (runs
+workflow jobs without a ledger as a Step Functions state machine, one Lambda per model step, evidence in S3 under `runs/`;
+the default keeps the in-process workflow). Run `npm run deploy` or build the asset first with
+`uv run python scripts\package_lambda.py`: `npx cdk deploy` alone ships the last built asset. CDK asks you to approve the IAM
 changes before it deploys.
 
 The deploy prints the outputs `ApiUrl`, `UploadBucketName`, `JobsTableName` and `LedgersTableName`.

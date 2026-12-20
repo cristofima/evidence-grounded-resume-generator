@@ -20,6 +20,25 @@
       "Resource": "arn:aws:cloudformation:*:<ACCOUNT_ID>:stack/ResumeEvidenceStack/*"
     },
     {
+      "Sid": "ReadWorkflowExecutions",
+      "Effect": "Allow",
+      "Action": [
+        "states:DescribeExecution",
+        "states:ListExecutions",
+        "states:GetExecutionHistory"
+      ],
+      "Resource": [
+        "arn:aws:states:*:<ACCOUNT_ID>:stateMachine:*",
+        "arn:aws:states:*:<ACCOUNT_ID>:execution:*:*"
+      ]
+    },
+    {
+      "Sid": "ListWorkflows",
+      "Effect": "Allow",
+      "Action": "states:ListStateMachines",
+      "Resource": "*"
+    },
+    {
       "Sid": "InvokeTheDeployedApi",
       "Effect": "Allow",
       "Action": "execute-api:Invoke",

@@ -43,6 +43,8 @@ PRESIGNED_POST_SECONDS = 300
 PRESIGNED_GET_SECONDS = 60
 MAX_PROCESSING_ATTEMPTS = 3
 RESULT_PREFIX = "results"
+JOB_STATUS = {"ok": "SUCCEEDED", "insufficient_evidence": "INSUFFICIENT_EVIDENCE",
+              "violations": "REJECTED", "error": "FAILED"}
 UPLOAD_KEY = re.compile(r"^uploads/([0-9a-f]{32})/activity\.json$")
 
 
@@ -291,6 +293,20 @@ def _set_job_status(job_id: str, status: str, *, error_code: str | None = None,
     )
 
 
+def save_result(job_id: str, result: dict[str, Any]) -> str:
+    """Store a finished result where the API serves it from, and return its key."""
+    key = f"{RESULT_PREFIX}/{job_id}.json"
+    _s3_client().put_object(
+        Bucket=os.environ["UPLOAD_BUCKET"],
+        Key=key,
+        Body=json.dumps(result).encode("utf-8"),
+        ContentType="application/json",
+        CacheControl="private, no-store",
+        ServerSideEncryption="AES256",
+    )
+    return key
+
+
 def _process_claimed_upload(job_id: str, deadline: Deadline) -> None:
     table = _table()
     bucket = os.environ["UPLOAD_BUCKET"]
@@ -304,8 +320,19 @@ def _process_claimed_upload(job_id: str, deadline: Deadline) -> None:
         _set_job_status(job_id, "FAILED", error_code="job_not_found")
         return
     request = request_from_item(item)
-    store, stored = None, None
+    machine = os.environ.get("WORKFLOW_STATE_MACHINE_ARN")
+    if machine and request.strategy == "workflow" and not request.ledger_id:
+        # The state machine's last step saves the result and sets the final status; a retried attempt finds the
+        # execution already named after the job.
+        try:
+            boto3.client("stepfunctions").start_execution(
+                stateMachineArn=machine, name=job_id, input=json.dumps({"jobId": job_id}))
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") != "ExecutionAlreadyExists":
+                raise
+        return
     # A ledger belongs to the caller who created the job; another caller's identical ID names another ledger.
+    store, stored = None, None
     partition = f"{item.get('ledgerOwner', 'local')}#{request.ledger_id}"
     if request.ledger_id:
         store = _ledger_store()
@@ -337,21 +364,8 @@ def _process_claimed_upload(job_id: str, deadline: Deadline) -> None:
         except (LedgerStoreError, ClientError):
             result["ledger"] = {"saved": False, "error": "ledger_store_error"}
 
-    result_key = f"{RESULT_PREFIX}/{job_id}.json"
-    _s3_client().put_object(
-        Bucket=bucket,
-        Key=result_key,
-        Body=json.dumps(result).encode("utf-8"),
-        ContentType="application/json",
-        CacheControl="private, no-store",
-        ServerSideEncryption="AES256",
-    )
-    status = {
-        "ok": "SUCCEEDED",
-        "insufficient_evidence": "INSUFFICIENT_EVIDENCE",
-        "violations": "REJECTED",
-        "error": "FAILED",
-    }[result["status"]]
+    result_key = save_result(job_id, result)
+    status = JOB_STATUS[result["status"]]
     error_code = "generation_error" if status == "FAILED" else None
     if deadline.exceeded:
         # Whatever the strategy made of it, a run that lacked time is not a verdict on the evidence or the draft.
