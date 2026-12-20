@@ -49,7 +49,10 @@ Set-Location ..
 
 Context values: `bedrockModelId` (default `openai.gpt-oss-120b-1:0`), `bedrockReviewerModelId` (optional, the workflow
 reviewer), `bedrockRoutedRegions` (Regions an inference profile routes to; `us.*` defaults to `us-east-1`, `us-east-2` and
-`us-west-2`), `allowedOrigin` (the CORS origin of the UI, default `http://localhost:5173`). CDK asks you to approve the IAM
+`us-west-2`), `allowedOrigin` (the CORS origin of the UI, default `http://localhost:5173`) and `stepFunctions=true` (runs
+workflow jobs without a ledger as a Step Functions state machine, one Lambda per model step, evidence in S3 under `runs/`;
+the default keeps the in-process workflow). Run `npm run deploy` or build the asset first with
+`uv run python scripts\package_lambda.py`: `npx cdk deploy` alone ships the last built asset. CDK asks you to approve the IAM
 changes before it deploys.
 
 The deploy prints the outputs `ApiUrl`, `UploadBucketName`, `JobsTableName` and `LedgersTableName`.
