@@ -15,6 +15,10 @@ stop. Use only your own repositories, and keep real exports in a gitignored fold
 
 ## 1. Collect
 
+Requirements: `git` on the path and, for pull requests and issues, the GitHub CLI signed in (`gh auth login`; check with
+`gh auth status`). Without `--with-prs` only commits are exported and `gh` is not needed. Nothing leaves your machine in
+this step.
+
 ```powershell
 uv run python scripts\export_activity.py --repo C:\work\repo-one --repo C:\work\repo-two `
     --author "me@example.com" --since 2026-01-01 --with-prs --gh-user <gh-login> --out-dir private-exports\my-run
@@ -27,6 +31,30 @@ uv run python scripts\export_activity.py --repo C:\work\repo-one --repo C:\work\
 - A single repository must stay under 640 records for one run (step 5). Export per repository or narrow `--since`.
 - Use `--no-cache` to refetch merged pull request details; otherwise they are cached under `<out-dir>\.cache\`.
 - `--adr-path docs/adr/*.md` (repeatable) also exports the ADRs you added, with the pull request they came in.
+
+### Several folders and stages
+
+The repositories can live anywhere. Name each one with `--repo`, point `--root` at a folder that holds several (it
+searches two levels down, and `--exclude` skips folder names), or mix both; one run reads them all and gives each a
+stable alias (`repo-a`, `repo-b`, ...) kept in `alias-map.json`.
+
+To collect in stages, for example one employer's folder today and another's next week, run the script again into the
+**same** `--out-dir` with `--keep-existing`:
+
+```powershell
+uv run python scripts\export_activity.py --root C:\work\acme --since 2026-01-01 --with-prs --out-dir private-exports\my-run
+uv run python scripts\export_activity.py --repo D:\clients\web --since 2026-03-01 --with-prs --out-dir private-exports\my-run --keep-existing
+```
+
+- `--keep-existing` leaves the files of the other repositories alone and keeps their entries in `manifest.json`;
+  running a repository again replaces only its own file and entry. Each entry records the `since` and `until` it was
+  exported with, so stages can use different windows.
+- Without it, a run deletes every `repo-*.activity.json` it did not write, so a folder never mixes in old data. A second
+  run into the same folder without the flag therefore removes the first stage's files.
+- Do not give each stage its own `--out-dir`. Each folder has its own alias map, so two stages both name their first
+  repository `repo-a`, and loading the files together merges two repositories under one alias.
+- Keep `alias-map.json` between stages: it is what makes the aliases stable. It holds real repository names, so it stays
+  private like the exports.
 
 ## 2. Read the manifest
 

@@ -109,6 +109,10 @@ a git pattern and defaults to `git config user.email`. `--gh-user` picks a gh ac
 (its token is passed to each call, nothing is switched or stored); `gh` also resolves `@me` to the active account,
 which is why a wrong account is reported as a warning when a repository has merged pull requests but none by you.
 
+The repositories do not need to share a folder. `--repo` is repeatable and can be combined with `--root`, so one run
+can read `C:\work\api`, `D:\clients\web` and everything under `C:\code`. To collect in stages, run the script again
+into the same `--out-dir` with `--keep-existing`; see [the end-to-end guide](docs/end-to-end.md#several-folders-and-stages).
+
 **Format: one file per repository** (`exports/repo-a.activity.json`, ...) plus `manifest.json` (per repository: status
 `exported`, `empty`, `skipped` or `failed`, counts and warnings) and the private `alias-map.json`. The pipeline reads one
 or several files, or a folder of them. A file is the unit of export: it can be regenerated alone, fails alone, stays
