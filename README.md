@@ -11,19 +11,23 @@ against that evidence before it can be exported. One codebase serves two experim
 
 ## How it works
 
-```text
-activity files (one per repository) -> validate -> filter by confirmed period
-  -> triage (model calls shared by both architectures): flag instruction-like records, group related
-     records, grade each group; code keeps only IDs and grades, drops unknown or repeated IDs and keeps
-     every commit with its pull request
-  -> verification (only when something was flagged): a second call sees just the flagged records and
-     keeps a flag only if it confirms it; records it clears are grouped and returned to the evidence
-  -> with a ledger only (shared by both architectures): stable themes (code keeps known themes, one call
-     places only new groups) and questions for the candidate about new groups
-  -> model (single call | theme analyst, skills + relevance, writer, reviewer)
-  -> assemble (employer, role and dates come from the user, not the model)
-  -> deterministic gate -> Markdown export
-```
+![Pipeline: validate, triage, apply judgments, generate, gate and export, with the repair loop and the candidate answers; model steps in violet, code steps in green](docs/images/pipeline-model-vs-code.png)
+
+*Where the model judges (triage and generation) and where code decides. The gate decides what is exportable.*
+
+In order, with what the figure leaves out:
+
+1. **Activity files** (one per repository) are validated and filtered by the confirmed period.
+2. **Triage** (model calls shared by both architectures) flags instruction-like records, groups related records and
+   grades each group. Code keeps only IDs and grades, drops unknown or repeated IDs and keeps every commit with its pull
+   request.
+3. **Verification** (only when something was flagged): a second call sees just the flagged records and keeps a flag only if
+   it confirms it; records it clears are grouped and returned to the evidence.
+4. **With a ledger only** (shared by both architectures): stable themes (code keeps known themes, one call places only new
+   groups) and questions for the candidate about new groups.
+5. **Generation**: a single call, or the workflow (theme analyst, skills and relevance, writer, reviewer).
+6. **Assemble**: employer, role and dates come from the user, not the model.
+7. **Deterministic gate**, then Markdown export.
 
 Principle: the model does the judgment that has too many forms to enumerate (what reads like an instruction, which
 records belong together, which skill a piece of evidence shows); code does what it can actually control (schemas,
@@ -182,6 +186,14 @@ The CDK stack in `infra/` defines an AWS_IAM-authorized workflow. API Gateway re
 `execute-api:Invoke` permission. This is not a VPC-only API, but it does not expose unauthenticated routes. The
 review interface is served locally; a small Python proxy signs only the supported job routes with the local AWS
 profile. AWS credentials never enter the browser.
+
+![Review screen with skills, summary and experience statements and the gate result](docs/images/review-ui-draft.png)
+
+*The review screen after a job finished (synthetic sample).*
+
+![Evidence drawer of one statement, listing the pull request and the commit that support it](docs/images/review-ui-evidence-drawer.png)
+
+*The evidence drawer of one statement. Evidence is shown as text and never interpreted as markup.*
 
 ```mermaid
 sequenceDiagram

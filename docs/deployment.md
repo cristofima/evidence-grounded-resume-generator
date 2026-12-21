@@ -4,8 +4,9 @@ This guide deploys the CDK stack in `infra/`, runs the review UI against it and 
 data only (`samples/`); do not upload a real export to a stack you are testing.
 
 > **Status.** The stack synthesizes and its offline tests pass. On 2026-12-20 it was deployed once to a real account and the
-> API journey ran with a synthetic file (job, result, Markdown export, ledger questions kept across separate requests). The
-> browser journey, an inference-profile model, the Lambda time limit and the destroy step have not been verified yet.
+> API journey and the browser journey ran with a synthetic file (job, result, evidence drawer, answered question, Markdown
+> export, ledger questions kept across sessions). An inference-profile model, the Lambda time limit and the destroy step
+> have not been verified yet.
 > On Windows, if `npm run deploy` fails with EPERM while staging assets, run
 > `npx cdk deploy -o $env:TEMP\cdk-out ...` instead.
 
@@ -72,6 +73,14 @@ Open `http://localhost:5173` and, with a synthetic file such as `samples\d12-can
 2. Open a statement and check that its evidence drawer shows the supporting records.
 3. Answer a pending question, reload the page and confirm it is gone from the list and appears in the drawer of its theme.
 4. Generate again, then export the Markdown. A result with gate violations must not export.
+
+What to expect on the synthetic sample (the same screens, captured against a deployed stack):
+
+![Start screen with the form for company, role, dates and the activity file](images/review-ui-start.png)
+
+![An answered question shown in the drawer of its theme](images/review-ui-answer-in-drawer.png)
+
+![The export area after the server-side gate passed, with the Download Markdown link](images/review-ui-export.png)
 
 The browser never receives AWS credentials: the local server signs each request with your profile.
 
