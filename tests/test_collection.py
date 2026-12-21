@@ -218,6 +218,45 @@ def test_files_of_earlier_runs_are_removed_so_a_folder_load_never_mixes_old_data
     assert manifest["removedStaleFiles"] == ["repo-b.activity.json"]
 
 
+def stage(tmp_path, shell, name, since, *extra):
+    out = tmp_path / "out"
+    code = main(["--repo", str(tmp_path / "work" / name), "--since", since, "--with-prs", "--out-dir", str(out), *extra],
+                run=shell)
+    return code, out
+
+
+def test_stages_into_one_folder_keep_earlier_files_aliases_and_manifest_entries(tmp_path):
+    make_repos(tmp_path / "work", "api", "web")
+    shell = FakeShell({"api": api_repo(), "web": api_repo(slug="me/web")})
+    stage(tmp_path, shell, "api", "2026-01-01", "--keep-existing")
+    code, out = stage(tmp_path, shell, "web", "2026-03-01", "--keep-existing")
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    aliases = json.loads((out / "alias-map.json").read_text(encoding="utf-8"))
+    assert code == 0 and sorted(p.name for p in out.glob("*.activity.json")) == ["repo-a.activity.json", "repo-b.activity.json"]
+    assert {e["alias"]: e["since"] for e in manifest["repositories"]} == {"repo-a": "2026-01-01", "repo-b": "2026-03-01"}
+    assert sorted(aliases) == ["repo-a", "repo-b"] and manifest["removedStaleFiles"] == []
+
+    stage(tmp_path, shell, "api", "2026-02-01", "--keep-existing")  # refreshing one repository replaces only its entry
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert [(e["alias"], e["since"]) for e in manifest["repositories"]] == [("repo-b", "2026-03-01"), ("repo-a", "2026-02-01")]
+
+
+def test_a_stage_without_keep_existing_still_removes_what_it_did_not_write(tmp_path):
+    make_repos(tmp_path / "work", "api", "web")
+    shell = FakeShell({"api": api_repo(), "web": api_repo(slug="me/web")})
+    stage(tmp_path, shell, "api", "2026-01-01")
+    _, out = stage(tmp_path, shell, "web", "2026-01-01")
+    assert [p.name for p in out.glob("*.activity.json")] == ["repo-b.activity.json"]
+
+
+def test_keep_existing_refuses_a_manifest_it_cannot_read(tmp_path):
+    make_repos(tmp_path / "work", "api")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "manifest.json").write_text("not json", encoding="utf-8")
+    with pytest.raises(CollectionError):
+        stage(tmp_path, FakeShell({"api": api_repo()}), "api", "2026-01-01", "--keep-existing")
+
+
 def test_failed_and_skipped_repositories_are_in_the_manifest_without_their_real_names(tmp_path):
     make_repos(tmp_path / "work", "api", "secret-web", "api-copy")
 

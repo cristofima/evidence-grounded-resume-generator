@@ -2,6 +2,9 @@
 
     uv run python scripts/export_activity.py --root C:/work --since 2026-01-01 --with-prs --gh-user my-login
 
+Repositories can sit in different folders: repeat `--repo`, add `--root`, or run again into the same `--out-dir` with
+`--keep-existing` to collect in stages (docs/end-to-end.md, "Several folders and stages").
+
 See evidence_grounded_resume_generator.collection.export for the details. Review the files before sharing; the
 alias map written next to them must stay private.
 """

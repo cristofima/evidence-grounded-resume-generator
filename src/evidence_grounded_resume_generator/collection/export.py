@@ -56,10 +56,13 @@ class RepoReport:
     linked_issues: int = 0
     adrs: int = 0
     adrs_skipped: int = 0
+    since: str = ""
+    until: str | None = None
     warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"alias": self.alias, "status": self.status, "file": self.file, "commits": self.commits,
+        return {"alias": self.alias, "status": self.status, "file": self.file, "since": self.since,
+                "until": self.until, "commits": self.commits,
                 "pullRequests": self.pull_requests, "linkedIssues": self.linked_issues, "adrs": self.adrs,
                 "adrsSkipped": self.adrs_skipped, "warnings": self.warnings}
 
@@ -329,6 +332,17 @@ def _load_aliases(path: Path) -> dict[str, str]:
     return {}
 
 
+def _earlier_repositories(path: Path) -> list[dict[str, Any]]:
+    """The repository entries of the manifest a previous stage wrote, or none."""
+    if not path.exists():
+        return []
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))["repositories"]
+    except (OSError, json.JSONDecodeError, KeyError, TypeError):
+        raise CollectionError(f"{path.name} is not a manifest this tool wrote; fix or delete it") from None
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
 def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, help="folder that holds repositories (searched two levels down)")
@@ -344,6 +358,9 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--adr-path", action="append", default=[], metavar="GLOB",
                         help="git glob of ADR files to export when you added them, e.g. docs/adr/*.md; repeatable")
     parser.add_argument("--out-dir", type=Path, default=Path("exports"))
+    parser.add_argument("--keep-existing", action="store_true",
+                        help="collect in stages: keep the files and manifest entries of repositories this run does not "
+                             "export (always reuse the same --out-dir so aliases stay stable)")
     parser.add_argument("--no-cache", action="store_true", help="refetch details of merged pull requests")
     args = parser.parse_args(argv)
     if not args.root and not args.repo:
@@ -400,6 +417,7 @@ def main(argv: list[str] | None = None, run: Runner = run_command) -> int:
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
     aliases = _load_aliases(out / "alias-map.json")
+    earlier = _earlier_repositories(out / "manifest.json") if args.keep_existing else []
     options = Options(authors, args.since, args.until, args.with_prs, args.gh_author or args.gh_user or "@me",
                       not args.no_cache, args.adr_path)
     gh = GitHub(run, repos[0], args.gh_user) if args.with_prs else None
@@ -422,18 +440,21 @@ def main(argv: list[str] | None = None, run: Runner = run_command) -> int:
             except (CollectionError, OSError) as error:
                 report = RepoReport(alias, "failed", warnings=[str(error).replace(repo.name, alias)])
         reports.append(report)
+        report.since, report.until = args.since, args.until
         print(f"{alias} [{report.status}]: {report.commits} commits, {report.pull_requests} PRs, "
               f"{report.linked_issues} linked issues"
               + (f", {report.adrs} ADRs ({report.adrs_skipped} by others left out)" if args.adr_path else "")
               + "".join(f"\n  warning: {w}" for w in report.warnings),
               file=sys.stderr)
-    removed = _remove_stale_files(out, {r.file for r in reports if r.file})
+    removed = [] if args.keep_existing else _remove_stale_files(out, {r.file for r in reports if r.file})
     if removed:
         print(f"removed {len(removed)} file(s) from earlier runs: {', '.join(removed)}", file=sys.stderr)
     (out / "alias-map.json").write_text(json.dumps(aliases, indent=2), encoding="utf-8")
+    rerun = {r.alias for r in reports}
+    kept = [entry for entry in earlier if entry.get("alias") not in rerun]
     manifest = {"version": 1, "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "since": args.since, "until": args.until, "removedStaleFiles": removed,
-                "repositories": [r.to_dict() for r in reports]}
+                "repositories": kept + [r.to_dict() for r in reports]}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     exported = sum(r.status == "exported" for r in reports)
     failed = sum(r.status == "failed" for r in reports)
