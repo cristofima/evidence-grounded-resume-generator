@@ -12,20 +12,19 @@ shows). Code does what it can verify (schemas, limits, the confirmed period, whi
 
 ## Pipeline
 
-```mermaid
-flowchart LR
-    A[Activity files<br/>one per repository] --> B[Validate and filter<br/>by confirmed period]
-    B --> C[Triage: flag, group, grade<br/>batches of at most 80 records]
-    C --> D[Verification of flagged records]
-    D --> E{Ledger?}
-    E -- yes --> F[Themes and candidate questions]
-    E -- no --> G
-    F --> G[Generation<br/>single call or workflow]
-    G --> H[Assemble<br/>employer, role, dates from the user]
-    H --> I[Deterministic gate]
-    I -- passes --> J[Markdown export]
-    I -- violations --> K[One repair or revision, then refused]
-```
+![Pipeline: validate, triage, apply judgments, generate, gate and export, with the repair loop and the candidate answers; model steps in violet, code steps in green](docs/images/pipeline-model-vs-code.png)
+
+*Where the model judges (triage and generation) and where code decides. The gate decides what is exportable.*
+
+What the figure leaves to the text:
+
+- Activity files are one per repository. The triage runs in batches of at most 80 records, and a second call verifies the
+  flagged records (it can only confirm a flag, never add one).
+- With a ledger, a shared step after the triage places each group in a stable theme and asks the candidate what the evidence
+  leaves unclear; the answers are the "Your answers" box in the figure.
+- Generation output goes through `assemble`, which takes employer, role and dates from the user, whatever the model wrote.
+- On gate violations there is one repair (`single`) or one revision (`workflow`); a result that still fails is refused, not
+  exported.
 
 Both architectures share the triage, the constraints prompt, the schema, the gate and the repair budget. The only independent
 variable in the comparison is the architecture: `single` is one writing call, `workflow` is a fixed sequence of specialized
@@ -54,20 +53,12 @@ replay, Lambda packaging, the local UI server and proxy), `frontend/` (the stati
 The same package runs behind an IAM-authorized API. The review UI never receives AWS credentials: a loopback server
 (`scripts/dev_server.py`) signs requests on its behalf.
 
-```mermaid
-flowchart LR
-    UI[Review UI<br/>static files] --> P[Loopback proxy<br/>signs requests with SigV4]
-    P --> API[API Gateway<br/>IAM authorization]
-    API --> L1[API Lambda<br/>jobs, export, ledger questions]
-    L1 --> S3[(S3 uploads<br/>presigned, 7-day expiry)]
-    L1 --> J[(DynamoDB jobs and results<br/>7-day expiry)]
-    L1 --> LD[(DynamoDB ledgers)]
-    S3 -- object created --> L2[Processor Lambda<br/>15 minutes, 2 retries]
-    L2 --> BR[Amazon Bedrock<br/>model or inference profile]
-    L2 --> S3
-    L2 --> J
-    L2 --> LD
-```
+![Architecture: the review UI and its SigV4 proxy on the user's machine, and inside AWS an API Gateway, an API Lambda, S3, a processor Lambda, DynamoDB, Amazon Bedrock and an opt-in Step Functions state machine](docs/images/architecture-aws.png)
+
+*The browser reaches AWS only through signed requests and presigned URLs. Model calls come from the processor Lambda, or from step Lambdas when the Step Functions variant is enabled. Icons are from the official AWS architecture icon set.*
+
+The API Lambda reads and writes job state and the ledger in DynamoDB and signs the presigned S3 URLs; the processor reads the
+upload, writes the result and keeps the ledger. Objects and items expire after seven days.
 
 The API Lambda has no Bedrock access. Only the processor calls Bedrock, and a call never starts with less than 200 seconds of
 the Lambda budget left. Every resource expires or is removed by `cdk destroy`. See the [threat model](docs/threat-model.md) for
