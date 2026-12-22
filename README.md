@@ -84,7 +84,8 @@ uv run resume-evidence score-summary --scores results\scoring\scores.csv --key r
 ```
 
 The sheet holds evidence text, so keep it in a gitignored folder. `--per-cell N` scores only the first N runs of each
-scenario. Outputs whose status is not `ok` are not scored; the summary counts them per arm.
+scenario and arm (strategy, model, settings and commit). Outputs whose status is not `ok` are not scored; the summary
+counts them per arm.
 
 `--structured auto` (default) picks `prompt` for gpt-oss models and `schema` for everything else. `schema` uses
 Bedrock's native structured outputs (`outputConfig.textFormat`, needs boto3 >= 1.44; the first request with a new

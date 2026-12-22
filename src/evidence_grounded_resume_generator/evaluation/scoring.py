@@ -16,10 +16,12 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from ..evidence.activity import Evidence, InputError, load_activity_paths
+from .runinfo import COMPARABLE_KEYS
 
 CRITERIA = ("groundedness", "evidence_precision", "skill_precision", "usefulness")
+SCORED_COLUMNS = ("row", *CRITERIA, "preference")
 COLUMNS = ("row", "case", *CRITERIA, "preference", "notes")
-ARM_RUN_KEYS = ("modelId", "promptVersion", "effort", "extraFields", "structured")
+ARM_RUN_KEYS = tuple(key for key in COMPARABLE_KEYS if key != "pricing")
 DESCRIPTION_CHARS = 1500
 
 RUBRIC = """Score each row from 0 to 4 in `scores.csv`; do not open `key.json` until every row is scored.
@@ -60,25 +62,28 @@ def _arm(record: dict[str, Any], run: dict[str, Any] | None, source: Path) -> di
 
 
 def load_candidates(paths: Sequence[Path], default_scenario: str | None = None) -> list[Candidate]:
-    """Read `evaluate --keep-outputs` result files and `generate` result.json files."""
+    """Read `evaluate --keep-outputs` result files and `generate` result.json files.
+
+    Runs are numbered by appearance per scenario and arm, so the same arm split over several files stays one series.
+    """
     candidates: list[Candidate] = []
     repeats: Counter[tuple[str, str]] = Counter()
     for path in paths:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        matrix = "records" in data
-        for record in data["records"] if matrix else [data]:
-            scenario = record.get("scenario") or default_scenario
-            if not scenario:
-                raise InputError([f"{path.name}: no scenario recorded; pass --activity with its evidence"])
-            if record["status"] == "ok" and not record.get("output"):
-                raise InputError([f"{path.name}: no saved outputs; use evaluate --keep-outputs"])
-            arm = _arm(record, data.get("run"), path)
-            if matrix:
-                number = record["run"]
-            else:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            for record in data["records"] if "records" in data else [data]:
+                scenario = record.get("scenario") or default_scenario
+                if not scenario:
+                    raise InputError([f"{path.name}: no scenario recorded; pass --activity with its evidence"])
+                if record["status"] == "ok" and not record.get("output"):
+                    raise InputError([f"{path.name}: no saved outputs; use evaluate --keep-outputs"])
+                arm = _arm(record, data.get("run"), path)
                 cell = (scenario, json.dumps(arm, sort_keys=True))
-                number, repeats[cell] = repeats[cell], repeats[cell] + 1
-            candidates.append(Candidate(scenario, number, arm, path.name, record["status"], record.get("output")))
+                candidates.append(Candidate(scenario, repeats[cell], arm, path.name, record["status"],
+                                            record.get("output")))
+                repeats[cell] += 1
+        except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
+            raise InputError([f"{path.name}: not an evaluate or generate result file"]) from error
     return candidates
 
 
@@ -146,11 +151,14 @@ def build_sheet(candidates: Sequence[Candidate], samples: Path, activity: Sequen
     sheet = ["# Blind scoring sheet", "", RUBRIC, ""]
     scores: list[dict[str, str]] = []
     rows: dict[str, Any] = {}
+    loaded: dict[str, dict[str, Evidence]] = {}
     for number, case in enumerate(order, start=1):
         scenario, run = case
         members = cases[case]
         rng.shuffle(members)
-        evidence = _evidence_for(scenario, samples, activity)
+        if scenario not in loaded:
+            loaded[scenario] = _evidence_for(scenario, samples, activity)
+        evidence = loaded[scenario]
         label = f"C{number:02d}"
         sheet += [f"## {label}: {scenario}", "", *_scenario_notes(scenario, samples)]
         for member in members:
@@ -179,7 +187,7 @@ def write_sheet(out: Path, sheet: str, scores: list[dict[str, str]], key: dict[s
 
 
 def _number(value: str, low: int, high: int | None) -> int | None:
-    if not value.isdigit():
+    if not value.isdecimal():
         return None
     number = int(value)
     return number if number >= low and (high is None or number <= high) else None
@@ -187,12 +195,19 @@ def _number(value: str, low: int, high: int | None) -> int | None:
 
 def read_scores(path: Path, key: dict[str, Any]) -> dict[str, dict[str, int]]:
     """Parse the filled CSV (comma or semicolon, as spreadsheets save it); unscored rows are left out."""
-    text = path.read_text(encoding="utf-8-sig")
+    if "rows" not in key or "excluded" not in key:
+        raise InputError(["the key file was not written by score-sheet"])
+    # a spreadsheet may re-save in a legacy encoding; only `notes` can hold non-ASCII, and it is not read
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
     delimiter = ";" if ";" in text.split("\n", 1)[0] else ","
+    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+    absent = [name for name in SCORED_COLUMNS if name not in (reader.fieldnames or [])]
+    if absent:
+        raise InputError([f"{path.name}: missing column(s): {', '.join(absent)}"])
     scores: dict[str, dict[str, int]] = {}
     problems: list[str] = []
     seen: set[str] = set()
-    for line in csv.DictReader(io.StringIO(text), delimiter=delimiter):
+    for line in reader:
         row = (line.get("row") or "").strip()
         if row not in key["rows"] or row in seen:
             problems.append(f"{row or '(empty)'}: unknown or repeated row")
@@ -232,16 +247,15 @@ def summarize_scores(scores: dict[str, dict[str, int]], key: dict[str, Any]) -> 
     def label(item: dict[str, Any]) -> str:
         return labels[json.dumps(item["arm"], sort_keys=True)]
 
-    ranked_cases = {rows[row]["case"] for row, values in scores.items() if "preference" in values}
     lines = [f"Scored {len(scores)} of {len(rows)} rows (seed {key['seed']}).", "",
              "| Arm | Scored | " + " | ".join(CRITERIA) + " | Ranked first | Excluded (not ok) |",
              "|---|---|" + "---|" * len(CRITERIA) + "---|---|"]
     for name in sorted(set(labels.values())):
         mine = [values for row, values in scores.items() if label(rows[row]) == name]
         means = [f"{statistics.fmean(v[c] for v in mine):.2f}" if mine else "-" for c in CRITERIA]
-        first = sum(v.get("preference") == 1 for v in mine)
+        ranks = [v["preference"] for v in mine if "preference" in v]
         excluded = Counter(e["status"] for e in key["excluded"] if label(e) == name)
         lines.append(f"| {name} | {len(mine)} | " + " | ".join(means)
-                     + f" | {first} of {len(ranked_cases)} | {dict(excluded) or 0} |")
+                     + f" | {ranks.count(1)} of {len(ranks)} | {dict(excluded) or 0} |")
     lines += ["", "A small sample scored by one person is an observation, not a significant difference."]
     return "\n".join(lines) + "\n"

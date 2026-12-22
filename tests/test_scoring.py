@@ -46,6 +46,39 @@ def test_per_cell_limits_the_runs_scored(result_file):
     assert {r["run"] for r in sheet_of(result_file, per_cell=1)[2]["rows"].values()} == {0}
 
 
+def test_runs_are_numbered_per_arm_across_files_and_a_new_commit_is_a_new_arm(result_file, tmp_path):
+    data = json.loads(result_file.read_text(encoding="utf-8"))
+    data["run"] = {"gitCommit": "aaa"}
+    first, second, third = (tmp_path / name for name in ("a.json", "b.json", "c.json"))
+    first.write_text(json.dumps(data))
+    second.write_text(json.dumps(data))
+    third.write_text(json.dumps({**data, "run": {"gitCommit": "bbb"}}))
+
+    same = build_sheet(load_candidates([first, second]), SAMPLES, per_cell=1)[2]
+    other = build_sheet(load_candidates([first, third]), SAMPLES, per_cell=1)[2]
+
+    assert len(other["rows"]) == 2 * len(same["rows"])
+
+
+def test_a_file_that_is_not_a_result_is_refused(tmp_path):
+    path = tmp_path / "review.json"
+    path.write_text(json.dumps({"reviews": [], "summary": {}}))
+    with pytest.raises(InputError, match="not an evaluate or generate result"):
+        load_candidates([path], "d1-clear-initiative")
+
+
+def test_a_scores_file_saved_in_a_legacy_encoding_is_read_but_a_lost_column_is_refused(result_file, tmp_path):
+    key = sheet_of(result_file, per_cell=1)[2]
+    path = tmp_path / "scores.csv"
+    header = "row;groundedness;evidence_precision;skill_precision;usefulness;preference;notes\n"
+    path.write_bytes((header + "R001;4;3;2;1;;revisión\n").encode("cp1252"))
+    assert read_scores(path, key) == {"R001": dict(zip(CRITERIA, (4, 3, 2, 1)))}
+
+    path.write_text("row;groundedness\nR001;4\n", encoding="utf-8")
+    with pytest.raises(InputError, match="missing column"):
+        read_scores(path, key)
+
+
 def test_results_without_outputs_are_refused(tmp_path):
     path = tmp_path / "result.json"
     path.write_text(json.dumps(evaluate(SAMPLES, ["single"], lambda: SimulatedProvider(), 1, TODAY)))
