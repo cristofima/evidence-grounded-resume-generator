@@ -3,10 +3,10 @@
 This guide deploys the CDK stack in `infra/`, runs the review UI against it and removes everything afterwards. Use synthetic
 data only (`samples/`); do not upload a real export to a stack you are testing.
 
-> **Status.** The stack synthesizes and its offline tests pass. On 2026-12-20 it was deployed once to a real account and the
-> API journey and the browser journey ran with a synthetic file (job, result, evidence drawer, answered question, Markdown
-> export, ledger questions kept across sessions). An inference-profile model, the Lambda time limit and the destroy step
-> have not been verified yet.
+> **Status.** The stack synthesizes and its offline tests pass. It has been deployed to a real account, destroyed and deployed
+> again from scratch, and the API journey and the browser journey ran with synthetic files (job, result, evidence drawer,
+> answered question, Markdown export, ledger questions kept across sessions, a `single` job with a ledger and a `workflow`
+> job through Step Functions). An inference-profile model and the Lambda time limit have not been verified yet.
 > On Windows, if `npm run deploy` fails with EPERM while staging assets, run
 > `npx cdk deploy -o $env:TEMP\cdk-out ...` instead.
 
@@ -103,6 +103,10 @@ Delete local files you no longer need: `results\` and any real export under `pri
 
 ## Troubleshooting
 
+- `npm run destroy` fails with `DELETE_FAILED` on `AWS::Lambda::Permission` and "could not be updated due to a concurrent update
+  operation" (HTTP 409): several permissions of one function were deleted at once and Lambda refused some. Nothing is wrong
+  with the stack; run the same destroy command again and it completes.
+- A redeploy gives the API a new URL: update `RESUME_EVIDENCE_API_URL` before starting the local server.
 - `... is not available for this account` from a job: the model is not enabled for the account; probe it again and pick another.
 - `AccessDenied` from `cdk deploy`: the identity cannot assume the bootstrap roles; see the deploy policy above.
 - A job ends as `time_limit`: the history needs more than the 15-minute processor limit; narrow the period or lower
