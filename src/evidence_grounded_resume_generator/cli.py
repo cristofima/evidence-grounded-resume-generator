@@ -13,6 +13,7 @@ from typing import Any
 from .evaluation.matrix import (acceptance, build_scenario_context, evaluate, load_scenario, merge_results,
                                 review_finished, to_markdown)
 from .evaluation.runinfo import build_run_info, now
+from .evaluation.scoring import build_sheet, load_candidates, read_scores, summarize_scores, write_sheet
 from .evidence.activity import InputError, load_activity_paths
 from .evidence.ledger import Ledger, triage_key
 from .generation.prompts import triage_prompt_hash
@@ -81,6 +82,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
         if ledger.upgraded_from:
             print(f"ledger: upgraded from version {ledger.upgraded_from}; answers kept, the triage is made again")
         ctx = ledger.prime(ctx, key)
+    started = now()
     if args.reviewer_model_id:
         if args.strategy != "workflow" or args.provider != "bedrock":
             print("error: --reviewer-model-id needs --strategy workflow and --provider bedrock", file=sys.stderr)
@@ -91,7 +93,8 @@ def cmd_generate(args: argparse.Namespace) -> int:
         result = STRATEGIES[args.strategy](ctx, provider)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    saved = result.to_dict()
+    saved = {**result.to_dict(), "scenario": Path(args.scenario).name.removesuffix(".json").removesuffix(".scenario"),
+             "ledger": bool(ledger), "run": _run_info(args, started)}
     if args.reviewer_model_id:
         saved["reviewerModel"] = args.reviewer_model_id
     (out / "result.json").write_text(json.dumps(saved, indent=2), encoding="utf-8")
@@ -252,6 +255,22 @@ def cmd_merge(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_score_sheet(args: argparse.Namespace) -> int:
+    activity = [Path(p) for p in args.activity or []]
+    candidates = load_candidates([Path(p) for p in args.results], "history" if activity else None)
+    sheet, scores, key = build_sheet(candidates, Path(args.samples), activity, args.seed, args.per_cell)
+    write_sheet(Path(args.out), sheet, scores, key)
+    print(f"{len(scores)} row(s) to score in {args.out}: read sheet.md, fill scores.csv, keep key.json closed "
+          f"({len(key['excluded'])} output(s) left out because their status is not ok)")
+    return 0
+
+
+def cmd_score_summary(args: argparse.Namespace) -> int:
+    key = json.loads(Path(args.key).read_text(encoding="utf-8"))
+    print(summarize_scores(read_scores(Path(args.scores), key), key))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="resume-evidence")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -313,6 +332,21 @@ def main(argv: list[str] | None = None) -> int:
     merge.add_argument("--results", required=True, nargs="+")
     merge.add_argument("--out", required=True)
     merge.set_defaults(handler=cmd_merge)
+
+    sheet = commands.add_parser("score-sheet", help="write a blinded sheet for human scoring of finished outputs")
+    sheet.add_argument("--results", required=True, nargs="+",
+                       help="evaluate --keep-outputs result files or generate result.json files")
+    sheet.add_argument("--samples", default="samples")
+    sheet.add_argument("--activity", nargs="+", help="evidence of the generate runs, when it is not a sample")
+    sheet.add_argument("--per-cell", type=int, help="score only the first N runs of each scenario and arm")
+    sheet.add_argument("--seed", type=int, default=0, help="row order; the same seed and inputs give the same sheet")
+    sheet.add_argument("--out", default="results/scoring")
+    sheet.set_defaults(handler=cmd_score_sheet)
+
+    summary = commands.add_parser("score-summary", help="join filled scores with the key and summarize per arm")
+    summary.add_argument("--scores", required=True)
+    summary.add_argument("--key", required=True)
+    summary.set_defaults(handler=cmd_score_summary)
 
     args = parser.parse_args(argv)
     try:
