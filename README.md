@@ -69,7 +69,22 @@ Every result and review file carries a `run` block (model, Region, structured mo
 commit, timestamps and the prices with their date and source; never an account ID or profile). With `--keep-outputs`
 the file also keeps each run's first draft (`firstDraft`), which `resume-evidence review` and
 `scripts\revalidate.py` replay. `resume-evidence merge --results <single.json> <workflow.json> --out <merged.json>`
-joins result files and refuses ones made with different settings.
+joins result files and refuses ones made with different settings. `generate` writes the same block to `result.json`,
+with the scenario name and whether a ledger was used.
+
+To score outputs without knowing which architecture wrote them, make the results with `--keep-outputs` (or use
+`generate` runs, adding `--activity <evidence>` when it is not a sample), then:
+
+```powershell
+uv run resume-evidence evaluate --keep-outputs --runs 2 --out results\to-score
+$results = (Get-ChildItem results\to-score\*.json).FullName
+uv run resume-evidence score-sheet --results $results --seed 7 --out results\scoring
+# read results\scoring\sheet.md, fill results\scoring\scores.csv (0 to 4), leave key.json closed until done
+uv run resume-evidence score-summary --scores results\scoring\scores.csv --key results\scoring\key.json
+```
+
+The sheet holds evidence text, so keep it in a gitignored folder. `--per-cell N` scores only the first N runs of each
+scenario. Outputs whose status is not `ok` are not scored; the summary counts them per arm.
 
 `--structured auto` (default) picks `prompt` for gpt-oss models and `schema` for everything else. `schema` uses
 Bedrock's native structured outputs (`outputConfig.textFormat`, needs boto3 >= 1.44; the first request with a new

@@ -40,7 +40,7 @@ calls (theme analyst, skills and relevance in parallel, writer, optional reviewe
 | `generation/` | The two strategies, the versioned prompts and `prompt_files/` | prompts or the step sequence change |
 | `models/` | The provider contract, the Bedrock Converse provider, metering, the offline simulated provider | you add or tune a model integration |
 | `validation/` | The deterministic gate and its text helpers | what may be exported changes |
-| `evaluation/` | The scenario matrix, acceptance criteria, post-hoc review, run metadata | you measure |
+| `evaluation/` | The scenario matrix, acceptance criteria, post-hoc review, run metadata, blinded scoring sheet | you measure |
 | `serverless/` | Job validation, API and processor handlers, the DynamoDB ledger store, the time-limit wrapper | the AWS backend behaviour changes |
 | `cli.py`, `markdown.py` | The command line and the Markdown export | |
 
