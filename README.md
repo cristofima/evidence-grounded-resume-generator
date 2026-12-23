@@ -430,6 +430,20 @@ An earlier, broader version of the rule flagged 33 and rejected legitimate skill
 architecture), 3 first drafts per architecture were caught for unsupported technologies, one repair call fixed each,
 and all 80 final outputs passed the gate. In the workflow, the reviewer passed 4 drafts the gate rejected.
 
+### Prompt v21 (2026-12-23)
+
+v21 removes the verification call and keeps at most `max_bullets` themes in the workflow. gpt-oss-120b, `us-east-1`,
+`--reasoning-effort low`; one model, one account, no human scoring.
+
+- Matrix d1 to d13, 5 runs per scenario: scenario expectations met in 98% (single) and 94% (workflow) of runs, and
+  replaying the gate over the 118 finished outputs found no violations. The d6 minimum was lowered from 2 bullets to 1.
+- Synthetic long history, 10 workflow runs: 9 `ok`, 1 `violations`.
+- One private full history (1,378 records), 10 workflow runs: 1 `ok`, 6 `violations`, 3 `error` (triage reply cut at
+  `max_tokens`). The triage prompt and budget are the same as in v20, so this is a standing limit of this model and
+  history, not an improvement or a fix. A run used about 0.9M input tokens.
+- Grading `high` relative to the batch was tried and not kept: it cut `high` groups from over 80% to under 50%, but the
+  triage reply was then cut in 6 of 10 runs on a 556-record history, against none in 20 runs without it.
+
 ### Current measurements
 
 The core matrix (d1-d10, prompt v7, gpt-oss-120b in `us-east-1`, `--reasoning-effort low`, 10 runs per scenario,
