@@ -10,10 +10,10 @@ from typing import Any, Callable
 from jsonschema import Draft202012Validator
 
 from ..contracts.schemas import CV_OUTPUT_SCHEMA, STAGE_SCHEMAS
-from ..evidence.context import MAX_TRIAGE_RECORDS, RunContext
+from ..evidence.context import RunContext
 from ..evidence.facts import MAX_QUESTIONS_PER_RUN, accept_questions
 from ..evidence.themes import Theme, accept_assignments, apply_assignments, carry_over
-from ..evidence.triage import Triage, TriageGroup
+from ..evidence.triage import Triage
 from ..models.base import ModelProvider, ProviderError
 from ..models.metering import Meter
 from ..validation.gate import Report, assemble, prune_unknown_citations, prune_unproven_skills, validate_output
@@ -120,7 +120,7 @@ def triage_context(meter: Meter, provider: ModelProvider, ctx: RunContext) -> Ru
     with ThreadPoolExecutor(max_workers=min(len(payloads), MAX_PARALLEL_TRIAGE)) as pool:
         replies = list(pool.map(
             lambda payload: _call(meter, provider, ctx, "triage", payload, max_tokens=TRIAGE_MAX_TOKENS), payloads))
-    fresh = verify_flags(meter, provider, ctx, Triage.merge([Triage.from_dict(reply) for reply in replies]))
+    fresh = Triage.merge([Triage.from_dict(reply) for reply in replies])
     return ctx.with_triage(prior.extended(fresh) if prior is not None else fresh)
 
 
@@ -176,39 +176,6 @@ def assign_themes(meter: Meter, provider: ModelProvider, ctx: RunContext) -> Run
             notes.append(f"{missing} evidence group(s) could not be placed in a theme this run; a later run will "
                          "try again.")
     return replace(ctx, themes=apply_assignments(themes, ctx.clusters, assigned), theme_of=assigned, notes=notes)
-
-
-def verify_flags(meter: Meter, provider: ModelProvider, ctx: RunContext, triage: Triage) -> Triage:
-    """Second look at the records the triage flagged, by a call that sees only those records.
-
-    Large batches made the first pass flag records that talk about rules and instructions without addressing the
-    reader. A flag is kept only if this call confirms it; code ignores IDs it did not flag. A record it clears is
-    grouped and graded here, since the first pass did not place it. Costs no call when nothing was flagged, and if the
-    verification itself fails the flags stay (an unverified flag keeps a record out, never in).
-    """
-    wanted = set(triage.flagged_ids)
-    flagged = [record for record in ctx.candidates if record.id in wanted]
-    if not flagged:
-        return triage
-    confirmed: set[str] = set()
-    groups = list(triage.groups)
-    try:
-        for start in range(0, len(flagged), MAX_TRIAGE_RECORDS):
-            batch = flagged[start:start + MAX_TRIAGE_RECORDS]
-            ids = {record.id for record in batch}
-            payload = {"vacancy": None, "records": [record.triage_record() for record in batch]}
-            reply = Triage.from_dict(_call(meter, provider, ctx, "verify", payload, max_tokens=TRIAGE_MAX_TOKENS))
-            kept = ids & set(reply.flagged_ids)
-            confirmed |= kept
-            for group in reply.groups:
-                members = tuple(i for i in group.evidence_ids if i in ids - kept)
-                if members:
-                    groups.append(TriageGroup(members, group.quality))
-    except ProviderError:
-        return triage
-    released = tuple(i for i in triage.flagged_ids if i in wanted and i not in confirmed)
-    return Triage(tuple(i for i in triage.flagged_ids if i in confirmed), tuple(groups),
-                  triage.unmet_requirements, released)
 
 
 def _finish(result: RunResult, ctx: RunContext, started: float, generation: dict[str, Any]) -> RunResult:

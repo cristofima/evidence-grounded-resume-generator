@@ -154,10 +154,8 @@ class RunContext:
         weak = [c for c in clusters if c.quality == "low"]
         notes = list(self.notes)
         if flagged:
-            notes.append(f"{len(flagged)} record(s) contained instruction-like text and were excluded.")
-        if triage.released_ids:
-            notes.append(f"{len(triage.released_ids)} record(s) first flagged as instruction-like were cleared on "
-                         "a second look and kept.")
+            notes.append(f"{len(flagged)} record(s) contained instruction-like text and were excluded: "
+                         f"{', '.join(sorted(flagged))}.")
         if weak:
             notes.append(f"{len(weak)} low-confidence group(s) cannot support a bullet on their own.")
         # Within a grade the bigger initiatives come first, not the newest, so a long history keeps its early work.

@@ -185,16 +185,6 @@ class SimulatedProvider:
                            for members, quality in groups],
                 "unmetRequirements": gaps}
 
-    def _verify(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Confirms what still matches the injection pattern and groups the rest, like a careful second look."""
-        records = payload["records"]
-        kept = [r["id"] for r in records if _INJECTION.search(f"{r['title']}\n{r['description']}\n{_issue_text(r)}")]
-        rest = [r for r in records if r["id"] not in kept]
-        return {"instructionLikeIds": kept,
-                "groups": [{"evidenceIds": [m["id"] for m in members], "quality": quality}
-                           for members, quality in _group(rest)],
-                "unmetRequirements": []}
-
     def _analyst(self, payload: dict[str, Any]) -> dict[str, Any]:
         clusters = []
         for cluster in payload["clusters"]:

@@ -12,7 +12,7 @@ PROMPT_VERSION = "2026-12-v20"
 
 # Stages that prepare the evidence and write no resume text get the data rules only, so a change to the writing
 # rules leaves their prompts, and the cached triage keyed on them, untouched.
-EVIDENCE_STAGES = frozenset({"triage", "verify", "clarify", "themes"})
+EVIDENCE_STAGES = frozenset({"triage", "clarify", "themes"})
 
 
 @lru_cache(maxsize=None)
@@ -27,9 +27,8 @@ def system_for(stage: str) -> str:
 
 
 def triage_prompt_hash() -> str:
-    """Changes only when the exact system text of the triage or the verification changes."""
-    text = f"{system_for('triage')}\n\n{system_for('verify')}"
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+    """Changes only when the exact system text of the triage changes."""
+    return hashlib.sha256(system_for("triage").encode("utf-8")).hexdigest()[:12]
 
 
 def render_user(stage: str, payload: dict[str, Any], nonce: str) -> str:

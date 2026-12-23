@@ -236,6 +236,14 @@ def test_ledger_round_trips_and_refuses_a_corrupt_file(tmp_path):
     assert not list(tmp_path.glob("*.tmp"))
 
 
+def test_a_ledger_saved_with_released_flags_still_loads():
+    ledger = Ledger()
+    _run_with_ledger(ledger, "d1-clear-initiative")
+    data = ledger.to_dict()
+    data["triage"]["result"]["releasedIds"] = ["pr-171"]
+    assert Ledger.from_dict(data).triage == ledger.triage
+
+
 def test_the_ledger_schema_matches_the_code_limits():
     item = LEDGER_SCHEMA["properties"]["questions"]["items"]["properties"]
     assert tuple(item["kind"]["enum"]) == ANSWER_KINDS and item["question"]["maxLength"] == MAX_QUESTION_CHARS

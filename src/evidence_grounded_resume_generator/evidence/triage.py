@@ -24,7 +24,6 @@ class Triage:
     flagged_ids: tuple[str, ...] = ()
     groups: tuple[TriageGroup, ...] = ()
     unmet_requirements: tuple[str, ...] = ()
-    released_ids: tuple[str, ...] = ()  # flagged by the first pass, cleared by the verification (kept for measurement)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Triage:
@@ -33,13 +32,12 @@ class Triage:
         return cls(
             flagged_ids=tuple(data["instructionLikeIds"]),
             groups=tuple(TriageGroup(tuple(g["evidenceIds"]), g["quality"]) for g in data["groups"]),
-            unmet_requirements=tuple(text for text in unmet if text)[:MAX_UNMET_REQUIREMENTS],
-            released_ids=tuple(data.get("releasedIds", ())))
+            unmet_requirements=tuple(text for text in unmet if text)[:MAX_UNMET_REQUIREMENTS])
 
     def to_dict(self) -> dict[str, Any]:
         return {"instructionLikeIds": list(self.flagged_ids),
                 "groups": [{"evidenceIds": list(g.evidence_ids), "quality": g.quality} for g in self.groups],
-                "unmetRequirements": list(self.unmet_requirements), "releasedIds": list(self.released_ids)}
+                "unmetRequirements": list(self.unmet_requirements)}
 
     @classmethod
     def merge(cls, parts: Sequence[Triage]) -> Triage:
@@ -61,11 +59,9 @@ class Triage:
         """The judgments about `ids` only: what a cached triage still says about records that did not change."""
         groups = tuple(TriageGroup(members, g.quality) for g in self.groups
                        if (members := tuple(i for i in g.evidence_ids if i in ids)))
-        return Triage(tuple(i for i in self.flagged_ids if i in ids), groups, self.unmet_requirements,
-                      tuple(i for i in self.released_ids if i in ids))
+        return Triage(tuple(i for i in self.flagged_ids if i in ids), groups, self.unmet_requirements)
 
     def extended(self, new: Triage) -> Triage:
         """A cached triage followed by the triage of new records; earlier groups keep their place."""
         unmet = tuple(dict.fromkeys((*self.unmet_requirements, *new.unmet_requirements)))[:MAX_UNMET_REQUIREMENTS]
-        return Triage(tuple(dict.fromkeys((*self.flagged_ids, *new.flagged_ids))), self.groups + new.groups, unmet,
-                      tuple(dict.fromkeys((*self.released_ids, *new.released_ids))))
+        return Triage(tuple(dict.fromkeys((*self.flagged_ids, *new.flagged_ids))), self.groups + new.groups, unmet)
