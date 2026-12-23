@@ -71,6 +71,24 @@ def test_the_workflow_reviewer_can_be_another_model_and_the_themes_are_saved(d1_
     assert result.themes["thesis"] and result.to_dict()["themes"]["clusters"]
 
 
+def test_themes_beyond_the_limit_are_left_out_and_uncovered_stages_are_named():
+    class Staged(StageRecorder):
+        def _analyst(self, payload):
+            reply = super()._analyst(payload)
+            reply["clusters"][-1]["stage"] = "deploy"
+            return reply
+
+        def _writer(self, payload):
+            assert len(payload["analysis"]["clusters"]) == 2 and "leftOut" not in payload["analysis"]
+            return super()._writer(payload)
+
+    result = run_workflow(raw_context("d1-clear-initiative", max_bullets=2), Staged())
+    assert len(result.themes["clusters"]) == 2 and result.themes["leftOut"]
+    warnings = result.output["warnings"]
+    assert any("beyond the limit of 2 bullets" in w for w in warnings)
+    assert any("lifecycle stages that have evidence: deploy" in w for w in warnings)
+
+
 def test_a_malformed_final_draft_is_a_schema_violation_not_a_crash(d1_raw):
     class Malformed(SimulatedProvider):
         def _single(self, payload):

@@ -20,7 +20,8 @@ from ..evidence.activity import InputError, load_activity
 from ..evidence.context import RunContext, build_context
 from ..evidence.triage import Triage
 from ..generation.strategies import (
-    TRIAGE_MAX_TOKENS, RunResult, _call, _finish, _insufficient, prune_analysis, review_and_gate)
+    TRIAGE_MAX_TOKENS, RunResult, _call, _finish, _insufficient, prune_analysis, review_and_gate,
+    writer_analysis)
 from ..models.base import ModelProvider
 from ..models.bedrock import BedrockProvider
 from ..models.deadline import Deadline
@@ -87,7 +88,7 @@ def _save_metrics(job_id: str, name: str, meter: Meter, started: float) -> None:
 
 
 def _payload_with_analysis(job_id: str, ctx: RunContext) -> dict[str, Any]:
-    payload = {**ctx.payload(), "analysis": _read(job_id, "analysis"), "skills": _read(job_id, "skills")}
+    payload = {**ctx.payload(), "analysis": writer_analysis(_read(job_id, "analysis")), "skills": _read(job_id, "skills")}
     if ctx.vacancy:
         payload["rankings"] = _read(job_id, "relevance")
     return payload

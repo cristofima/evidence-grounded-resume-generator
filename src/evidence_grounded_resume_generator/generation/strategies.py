@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from jsonschema import Draft202012Validator
 
-from ..contracts.schemas import CV_OUTPUT_SCHEMA, STAGE_SCHEMAS
+from ..contracts.schemas import CV_OUTPUT_SCHEMA, STAGE_SCHEMAS, STAGE_THEMES
 from ..evidence.context import RunContext
 from ..evidence.facts import MAX_QUESTIONS_PER_RUN, accept_questions
 from ..evidence.themes import Theme, accept_assignments, apply_assignments, carry_over
@@ -90,11 +90,36 @@ def review_draft(meter: Meter, provider: ModelProvider, ctx: RunContext, generat
 
 
 def prune_analysis(analysis: dict[str, Any], ctx: RunContext) -> dict[str, Any]:
-    """Keep only the evidence IDs the analyst may cite, and the themes that still cite one."""
+    """Keep only the evidence IDs the analyst may cite, and at most `max_bullets` themes that still cite one.
+
+    The analyst orders themes strongest first, so those beyond the limit are set aside in `leftOut`, which the writer
+    never sees and `_theme_notes` reports.
+    """
     valid = ctx.allowed_ids
     clusters = [{**c, "evidenceIds": [i for i in c["evidenceIds"] if i in valid]} for c in analysis["clusters"]]
-    analysis["clusters"] = [c for c in clusters if c["evidenceIds"]]
+    clusters = [c for c in clusters if c["evidenceIds"]]
+    analysis["clusters"], analysis["leftOut"] = clusters[:ctx.max_bullets], clusters[ctx.max_bullets:]
     return analysis
+
+
+def writer_analysis(analysis: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in analysis.items() if key != "leftOut"}
+
+
+def _theme_notes(analysis: dict[str, Any], bullets: list[dict[str, Any]], ctx: RunContext) -> list[str]:
+    """Warnings derived by code: themes set aside by the limit, and lifecycle stages with a theme but no bullet."""
+    notes = []
+    left_out = analysis.get("leftOut", [])
+    if left_out:
+        notes.append(f"{len(left_out)} theme(s) beyond the limit of {ctx.max_bullets} bullets were left out.")
+    themes = [*analysis["clusters"], *left_out]
+    cited = {i for bullet in bullets for i in bullet["evidenceIds"]}
+    covered = {theme["stage"] for theme in themes if cited.intersection(theme["evidenceIds"])}
+    missing = [stage for stage in STAGE_THEMES if stage != "other" and stage not in covered
+               and any(theme["stage"] == stage for theme in themes)]
+    if missing:
+        notes.append(f"No bullet covers these lifecycle stages that have evidence: {', '.join(missing)}.")
+    return notes
 
 
 def review_and_gate(meter: Meter, reviewer: ModelProvider, ctx: RunContext,
@@ -186,6 +211,9 @@ def _finish(result: RunResult, ctx: RunContext, started: float, generation: dict
         before = len(output["warnings"])
         output = prune_unproven_skills(prune_unknown_citations(output, ctx), ctx)
         result.pruned = output["warnings"][before:]
+        if result.themes:
+            notes = _theme_notes(result.themes, output["experience"]["bullets"], ctx)
+            output = {**output, "warnings": [*output["warnings"], *notes]}
     result.output = output
     if ctx.themes is not None:
         result.bullet_themes = ctx.bullet_themes(output)
@@ -247,8 +275,7 @@ def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvid
         result.ledger_themes = ctx.themes
         payload = ctx.payload()
         ctx, result.questions, result.clarified = ask_candidate(meter, provider, ctx, payload)
-        analysis = _call(meter, provider, ctx, "analyst", payload)
-        result.themes = prune_analysis(analysis, ctx)
+        result.themes = prune_analysis(_call(meter, provider, ctx, "analyst", payload), ctx)
 
         branches: dict[str, Callable[[], dict[str, Any]]] = {
             "skills": lambda: _call(meter, provider, ctx, "skills", payload)}
@@ -258,7 +285,7 @@ def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvid
             futures = {name: pool.submit(fn) for name, fn in branches.items()}
             parts = {name: future.result() for name, future in futures.items()}
 
-        writer_payload = {**payload, "analysis": analysis, "skills": parts["skills"]}
+        writer_payload = {**payload, "analysis": writer_analysis(result.themes), "skills": parts["skills"]}
         if "relevance" in parts:
             writer_payload["rankings"] = parts["relevance"]
         draft = _call(meter, provider, ctx, "writer", writer_payload)
