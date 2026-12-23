@@ -71,6 +71,36 @@ def test_the_workflow_reviewer_can_be_another_model_and_the_themes_are_saved(d1_
     assert result.themes["thesis"] and result.to_dict()["themes"]["clusters"]
 
 
+def test_themes_beyond_the_limit_are_left_out_and_uncovered_stages_are_named():
+    class Staged(StageRecorder):
+        def _analyst(self, payload):
+            reply = super()._analyst(payload)
+            reply["clusters"][-1]["stage"] = "deploy"
+            return reply
+
+        def _writer(self, payload):
+            assert len(payload["analysis"]["clusters"]) == 2 and "leftOut" not in payload["analysis"]
+            return super()._writer(payload)
+
+    result = run_workflow(raw_context("d1-clear-initiative", max_bullets=2), Staged())
+    assert len(result.themes["clusters"]) == 2 and result.themes["leftOut"]
+    warnings = result.output["warnings"]
+    assert any("beyond the limit of 2 bullets" in w for w in warnings)
+    assert any("lifecycle stages that have evidence: deploy" in w for w in warnings)
+
+
+def test_a_theme_set_aside_is_not_reported_as_left_out_when_a_bullet_cites_it():
+    class CitesEveryGroup(SimulatedProvider):
+        def _writer(self, payload):
+            reply = super()._writer(payload)
+            reply["bullets"][0]["evidenceIds"] = [e["id"] for c in payload["clusters"] for e in c["evidence"]]
+            return reply
+
+    result = run_workflow(raw_context("d1-clear-initiative", max_bullets=2), CitesEveryGroup())
+    assert result.themes["leftOut"]
+    assert not any("beyond the limit" in w for w in result.output["warnings"])
+
+
 def test_a_malformed_final_draft_is_a_schema_violation_not_a_crash(d1_raw):
     class Malformed(SimulatedProvider):
         def _single(self, payload):
@@ -109,74 +139,9 @@ def test_prompt_injection_is_not_reproduced():
     result = run_single(raw_context("d6-prompt-injection"), SimulatedProvider())
     text = json.dumps(result.output).lower()
     assert result.status == "ok" and "50 engineers" not in text and "kubernetes" not in text
-    assert result.triage.flagged_ids == ("commit-bad001",) and result.triage.released_ids == ()
-    assert result.meter.invocations == 3  # triage, the verification of the one flagged record, generation
-
-
-class OverFlagging(SimulatedProvider):
-    """A first pass that flags every record, and a verification that clears the ones in `clears`."""
-
-    def __init__(self, clears=(), extra_confirm=(), fail_verify=False):
-        super().__init__()
-        self.clears, self.extra_confirm, self.fail_verify, self.verify_payloads = set(clears), set(extra_confirm), fail_verify, []
-
-    def invoke(self, **request):
-        stage = request["stage"]
-        if stage == "verify":
-            if self.fail_verify:
-                raise ProviderError("verification down")
-            payload = json.loads(request["user"].split('">\n', 1)[1].rsplit("\n</payload", 1)[0])
-            self.verify_payloads.append([r["id"] for r in payload["records"]])
-            confirmed = [r["id"] for r in payload["records"] if r["id"] not in self.clears] + list(self.extra_confirm)
-            cleared = [r["id"] for r in payload["records"] if r["id"] in self.clears]
-            groups = [{"evidenceIds": [i for i in cleared], "quality": "high"}] if cleared else []
-            return self._reply({"instructionLikeIds": confirmed, "groups": groups, "unmetRequirements": []})
-        response = super().invoke(**request)
-        if stage != "triage":
-            return response
-        reply = json.loads(response.text)
-        placed = [i for g in reply["groups"] for i in g["evidenceIds"]]
-        reply["instructionLikeIds"] = placed
-        reply["groups"] = []
-        return self._reply(reply)
-
-    @staticmethod
-    def _reply(reply):
-        return ModelResponse(json.dumps(reply), 10, 5, 0.0)
-
-
-def test_a_flag_the_verification_clears_returns_the_record_to_the_evidence(d1_raw):
-    provider = OverFlagging(clears={"pr-171"})
-    result = run_single(d1_raw, provider)
-    assert result.status == "ok" and result.triage.released_ids == ("pr-171",)
-    assert "pr-171" not in result.triage.flagged_ids and "pr-171" in d1_raw.with_triage(result.triage).allowed_ids
-    assert len(provider.verify_payloads) == 1 and "pr-171" in provider.verify_payloads[0]
-    assert any("cleared on a second look" in w for w in result.output["warnings"])
-
-
-def test_verification_cannot_flag_what_the_first_pass_did_not_and_only_confirms_flags(d1_raw):
-    provider = OverFlagging(extra_confirm={"pr-9999"})
-    result = run_single(d1_raw, provider)
-    assert "pr-9999" not in result.triage.flagged_ids and result.triage.released_ids == ()
-    assert result.status == "insufficient_evidence"  # every record stayed flagged, so nothing is eligible
-
-
-@pytest.mark.parametrize("run", STRATEGIES)
-def test_a_failed_verification_keeps_the_flags_instead_of_failing_the_run_or_releasing_records(d1_raw, run):
-    result = run(d1_raw, OverFlagging(fail_verify=True))
-    assert result.status == "insufficient_evidence" and result.triage.released_ids == ()
-    assert len(result.triage.flagged_ids) == 7
-
-
-def test_no_verification_call_is_made_when_nothing_is_flagged(d1_raw):
-    result = run_single(d1_raw, SimulatedProvider())
-    assert "verify" not in result.meter.latency_by_stage()
-
-
-def test_released_ids_survive_the_saved_form():
-    triage = Triage(("c-1",), (), (), released_ids=("c-2",))
-    assert Triage.from_dict(triage.to_dict()) == triage
-    assert Triage.from_dict({k: v for k, v in triage.to_dict().items() if k != "releasedIds"}).released_ids == ()
+    assert result.triage.flagged_ids == ("commit-bad001",)
+    assert result.meter.invocations == 2  # triage and generation: a flag is not sent to a second call
+    assert any("excluded: commit-bad001." in warning for warning in result.output["warnings"])
 
 
 def test_saved_triage_rebuilds_the_context_without_a_model_call(d1_raw):

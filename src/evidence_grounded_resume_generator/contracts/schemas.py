@@ -106,7 +106,6 @@ THEMES_SCHEMA = _obj({
 
 STAGE_SCHEMAS = {
     "triage": TRIAGE_SCHEMA,
-    "verify": TRIAGE_SCHEMA,
     "themes": THEMES_SCHEMA,
     "clarify": CLARIFY_SCHEMA,
     "single": GENERATION_SCHEMA,

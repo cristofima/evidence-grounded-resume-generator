@@ -9,11 +9,11 @@ from typing import Any, Callable
 
 from jsonschema import Draft202012Validator
 
-from ..contracts.schemas import CV_OUTPUT_SCHEMA, STAGE_SCHEMAS
-from ..evidence.context import MAX_TRIAGE_RECORDS, RunContext
+from ..contracts.schemas import CV_OUTPUT_SCHEMA, STAGE_SCHEMAS, STAGE_THEMES
+from ..evidence.context import RunContext
 from ..evidence.facts import MAX_QUESTIONS_PER_RUN, accept_questions
 from ..evidence.themes import Theme, accept_assignments, apply_assignments, carry_over
-from ..evidence.triage import Triage, TriageGroup
+from ..evidence.triage import Triage
 from ..models.base import ModelProvider, ProviderError
 from ..models.metering import Meter
 from ..validation.gate import Report, assemble, prune_unknown_citations, prune_unproven_skills, validate_output
@@ -90,11 +90,40 @@ def review_draft(meter: Meter, provider: ModelProvider, ctx: RunContext, generat
 
 
 def prune_analysis(analysis: dict[str, Any], ctx: RunContext) -> dict[str, Any]:
-    """Keep only the evidence IDs the analyst may cite, and the themes that still cite one."""
+    """Keep only the evidence IDs the analyst may cite, and at most `max_bullets` themes that still cite one.
+
+    The analyst orders themes strongest first, so those beyond the limit are set aside in `leftOut`, which the writer
+    never sees and `_theme_notes` reports.
+    """
     valid = ctx.allowed_ids
     clusters = [{**c, "evidenceIds": [i for i in c["evidenceIds"] if i in valid]} for c in analysis["clusters"]]
-    analysis["clusters"] = [c for c in clusters if c["evidenceIds"]]
+    clusters = [c for c in clusters if c["evidenceIds"]]
+    analysis["clusters"], analysis["leftOut"] = clusters[:ctx.max_bullets], clusters[ctx.max_bullets:]
     return analysis
+
+
+def writer_analysis(analysis: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in analysis.items() if key != "leftOut"}
+
+
+def _theme_notes(analysis: dict[str, Any], bullets: list[dict[str, Any]], ctx: RunContext) -> list[str]:
+    """Warnings derived by code: themes set aside by the limit, and lifecycle stages with a theme but no bullet.
+
+    The writer still sees every evidence group, so a theme set aside counts as left out only if no bullet cites it.
+    """
+    notes = []
+    set_aside = analysis.get("leftOut", [])
+    cited = {i for bullet in bullets for i in bullet["evidenceIds"]}
+    left_out = [theme for theme in set_aside if not cited.intersection(theme["evidenceIds"])]
+    if left_out:
+        notes.append(f"{len(left_out)} theme(s) beyond the limit of {ctx.max_bullets} bullets were left out.")
+    themes = [*analysis["clusters"], *set_aside]
+    covered = {theme["stage"] for theme in themes if cited.intersection(theme["evidenceIds"])}
+    missing = [stage for stage in STAGE_THEMES if stage != "other" and stage not in covered
+               and any(theme["stage"] == stage for theme in themes)]
+    if missing:
+        notes.append(f"No bullet covers these lifecycle stages that have evidence: {', '.join(missing)}.")
+    return notes
 
 
 def review_and_gate(meter: Meter, reviewer: ModelProvider, ctx: RunContext,
@@ -120,7 +149,7 @@ def triage_context(meter: Meter, provider: ModelProvider, ctx: RunContext) -> Ru
     with ThreadPoolExecutor(max_workers=min(len(payloads), MAX_PARALLEL_TRIAGE)) as pool:
         replies = list(pool.map(
             lambda payload: _call(meter, provider, ctx, "triage", payload, max_tokens=TRIAGE_MAX_TOKENS), payloads))
-    fresh = verify_flags(meter, provider, ctx, Triage.merge([Triage.from_dict(reply) for reply in replies]))
+    fresh = Triage.merge([Triage.from_dict(reply) for reply in replies])
     return ctx.with_triage(prior.extended(fresh) if prior is not None else fresh)
 
 
@@ -178,39 +207,6 @@ def assign_themes(meter: Meter, provider: ModelProvider, ctx: RunContext) -> Run
     return replace(ctx, themes=apply_assignments(themes, ctx.clusters, assigned), theme_of=assigned, notes=notes)
 
 
-def verify_flags(meter: Meter, provider: ModelProvider, ctx: RunContext, triage: Triage) -> Triage:
-    """Second look at the records the triage flagged, by a call that sees only those records.
-
-    Large batches made the first pass flag records that talk about rules and instructions without addressing the
-    reader. A flag is kept only if this call confirms it; code ignores IDs it did not flag. A record it clears is
-    grouped and graded here, since the first pass did not place it. Costs no call when nothing was flagged, and if the
-    verification itself fails the flags stay (an unverified flag keeps a record out, never in).
-    """
-    wanted = set(triage.flagged_ids)
-    flagged = [record for record in ctx.candidates if record.id in wanted]
-    if not flagged:
-        return triage
-    confirmed: set[str] = set()
-    groups = list(triage.groups)
-    try:
-        for start in range(0, len(flagged), MAX_TRIAGE_RECORDS):
-            batch = flagged[start:start + MAX_TRIAGE_RECORDS]
-            ids = {record.id for record in batch}
-            payload = {"vacancy": None, "records": [record.triage_record() for record in batch]}
-            reply = Triage.from_dict(_call(meter, provider, ctx, "verify", payload, max_tokens=TRIAGE_MAX_TOKENS))
-            kept = ids & set(reply.flagged_ids)
-            confirmed |= kept
-            for group in reply.groups:
-                members = tuple(i for i in group.evidence_ids if i in ids - kept)
-                if members:
-                    groups.append(TriageGroup(members, group.quality))
-    except ProviderError:
-        return triage
-    released = tuple(i for i in triage.flagged_ids if i in wanted and i not in confirmed)
-    return Triage(tuple(i for i in triage.flagged_ids if i in confirmed), tuple(groups),
-                  triage.unmet_requirements, released)
-
-
 def _finish(result: RunResult, ctx: RunContext, started: float, generation: dict[str, Any]) -> RunResult:
     output = assemble(generation, ctx)
     # Pruning reads the draft's structure, so it runs only on a draft that fits the schema; a malformed one goes
@@ -219,6 +215,9 @@ def _finish(result: RunResult, ctx: RunContext, started: float, generation: dict
         before = len(output["warnings"])
         output = prune_unproven_skills(prune_unknown_citations(output, ctx), ctx)
         result.pruned = output["warnings"][before:]
+        if result.themes:
+            notes = _theme_notes(result.themes, output["experience"]["bullets"], ctx)
+            output = {**output, "warnings": [*output["warnings"], *notes]}
     result.output = output
     if ctx.themes is not None:
         result.bullet_themes = ctx.bullet_themes(output)
@@ -280,8 +279,7 @@ def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvid
         result.ledger_themes = ctx.themes
         payload = ctx.payload()
         ctx, result.questions, result.clarified = ask_candidate(meter, provider, ctx, payload)
-        analysis = _call(meter, provider, ctx, "analyst", payload)
-        result.themes = prune_analysis(analysis, ctx)
+        result.themes = prune_analysis(_call(meter, provider, ctx, "analyst", payload), ctx)
 
         branches: dict[str, Callable[[], dict[str, Any]]] = {
             "skills": lambda: _call(meter, provider, ctx, "skills", payload)}
@@ -291,7 +289,7 @@ def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvid
             futures = {name: pool.submit(fn) for name, fn in branches.items()}
             parts = {name: future.result() for name, future in futures.items()}
 
-        writer_payload = {**payload, "analysis": analysis, "skills": parts["skills"]}
+        writer_payload = {**payload, "analysis": writer_analysis(result.themes), "skills": parts["skills"]}
         if "relevance" in parts:
             writer_payload["rankings"] = parts["relevance"]
         draft = _call(meter, provider, ctx, "writer", writer_payload)

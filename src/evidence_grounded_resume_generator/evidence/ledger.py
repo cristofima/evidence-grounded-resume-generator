@@ -44,7 +44,7 @@ def record_hash(record: Evidence) -> str:
 def triage_key(model_id: str, prompt_hash: str, vacancy: str | None) -> str:
     """A cached triage is valid only for the same model, triage prompts and vacancy (the vacancy orders the groups).
 
-    `prompt_hash` covers the exact triage and verification prompts, so a change to the writing rules keeps the cache.
+    `prompt_hash` covers the exact triage prompt, so a change to the writing rules keeps the cache.
     """
     vacancy_hash = hashlib.sha256((vacancy or "").encode("utf-8")).hexdigest()[:12]
     return f"{model_id}|{prompt_hash}|{vacancy_hash}"

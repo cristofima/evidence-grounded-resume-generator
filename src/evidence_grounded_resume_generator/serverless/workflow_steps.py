@@ -20,7 +20,8 @@ from ..evidence.activity import InputError, load_activity
 from ..evidence.context import RunContext, build_context
 from ..evidence.triage import Triage
 from ..generation.strategies import (
-    TRIAGE_MAX_TOKENS, RunResult, _call, _finish, _insufficient, prune_analysis, review_and_gate, verify_flags)
+    TRIAGE_MAX_TOKENS, RunResult, _call, _finish, _insufficient, prune_analysis, review_and_gate,
+    writer_analysis)
 from ..models.base import ModelProvider
 from ..models.bedrock import BedrockProvider
 from ..models.deadline import Deadline
@@ -87,7 +88,7 @@ def _save_metrics(job_id: str, name: str, meter: Meter, started: float) -> None:
 
 
 def _payload_with_analysis(job_id: str, ctx: RunContext) -> dict[str, Any]:
-    payload = {**ctx.payload(), "analysis": _read(job_id, "analysis"), "skills": _read(job_id, "skills")}
+    payload = {**ctx.payload(), "analysis": writer_analysis(_read(job_id, "analysis")), "skills": _read(job_id, "skills")}
     if ctx.vacancy:
         payload["rankings"] = _read(job_id, "relevance")
     return payload
@@ -110,14 +111,10 @@ def triage_batch(job_id: str, index: int, deadline: Deadline) -> dict[str, Any]:
     return {"batch": index}
 
 
-def triage_merge(job_id: str, batches: list[int], deadline: Deadline) -> dict[str, Any]:
-    clock, meter = time.perf_counter(), Meter()
-    request, ctx = _load(job_id)
-    writer, _ = _providers(deadline, request)
-    parts = [Triage.from_dict(_read(job_id, f"triage-part-{i}")) for i in batches]
-    merged = verify_flags(meter, writer, ctx, Triage.merge(parts)) if parts else Triage.merge([])
+def triage_merge(job_id: str, batches: list[int]) -> dict[str, Any]:
+    _, ctx = _load(job_id)
+    merged = Triage.merge([Triage.from_dict(_read(job_id, f"triage-part-{i}")) for i in batches])
     _write(job_id, "triage", merged.to_dict())
-    _save_metrics(job_id, "triage-merge", meter, clock)
     return {"status": ctx.with_triage(merged).status}
 
 
@@ -238,7 +235,7 @@ def step_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if step == "triage":
         return triage_batch(job_id, int(event["batch"]), deadline)
     if step == "merge":
-        return triage_merge(job_id, [int(i) for i in event["batches"]], deadline)
+        return triage_merge(job_id, [int(i) for i in event["batches"]])
     if step == "fail":
         return fail(job_id, str(event.get("error", "")))
     handler = {"analyst": analyst, "skills": skills, "relevance": relevance, "writer": writer_step,
