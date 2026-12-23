@@ -103,17 +103,18 @@ What the app does after the export:
 2. **Triage** (one shared model call per batch of at most 80 records, in parallel): flags instruction-like text, groups
    records into initiatives and grades their quality. Pull requests stay whole with their commits. A period that needs
    more than 8 triage calls (about 640 records) is refused with the real count, never cut silently; set
-   `max_triage_batches` in the scenario to run a longer history knowingly, or export per repository.
-3. **Verify the flags**: a second call sees only flagged records and keeps a flag only if it confirms it.
-4. **Themes and writing**: `single` does everything in one call; `workflow` runs the theme analyst (groups of several
+   `max_triage_batches` in the scenario to run a longer history knowingly, or export per repository. Flagged records are
+   excluded and their IDs are listed in the output warnings.
+3. **Themes and writing**: `single` does everything in one call; `workflow` runs the theme analyst (groups of several
    pull requests become one accomplishment, with its system, stage, decision and result, plus a thesis and the
    lifecycle stages with no evidence), skills, relevance, writer and reviewer as fixed steps (`--reviewer-model-id`
-   makes the reviewer another model). Both share the constraints prompt and the gate. The analyst's themes are saved in
+   makes the reviewer another model). The workflow keeps at most `max_bullets` themes and warns about lifecycle stages
+   with evidence but no bullet. Both share the constraints prompt and the gate. The analyst's themes are saved in
    `result.json` under `themes`; with `--ledger`, the stable themes of the ledger come first (see below).
-5. **Gate** (`validation/gate.py`): deterministic checks. Every bullet and skill must cite real evidence IDs; no figure,
+4. **Gate** (`validation/gate.py`): deterministic checks. Every bullet and skill must cite real evidence IDs; no figure,
    company, URL or hash the evidence does not contain; no dash connectors, banned cliches or repeated lead verbs. One
    repair attempt is allowed.
-6. **Export** `cv.md` only when the status is `ok`.
+5. **Export** `cv.md` only when the status is `ok`.
 
 Exit code: 0 `ok`, 2 violations or error, 3 insufficient evidence (refused with no generation call).
 
@@ -144,9 +145,9 @@ uv run resume-evidence generate ... --ledger private-exports\my-run\ledger.json 
 ```
 
 - **Triage cache.** The ledger keeps the triage per record, keyed by a hash of what the triage reads, the model, a
-  hash of the exact triage and verification prompts and the vacancy. A rerun over an unchanged history makes no triage
+  hash of the exact triage prompt and the vacancy. A rerun over an unchanged history makes no triage
   call; a new or edited record is triaged alone. Records outside the current period keep their entries, so you can add
-  one month at a time. A change to the writing rules does not discard the cache: the triage, verification, clarify and
+  one month at a time. A change to the writing rules does not discard the cache: the triage, clarify and
   themes steps receive only the data rules, not the writing constraints.
 - **Themes.** Every eligible group gets a theme (`t-1`, `t-2`, ...) that keeps its ID across runs while the initiative
   grows, even months later. Code places a group whose records already belong to a theme, so a new triage that regroups
@@ -168,7 +169,7 @@ questions and answers stay, and its triage is made again once.
 ## 6. Review the result
 
 `result.json` carries `status`, `output` (skills, summary, bullets with their evidence IDs), `violations`, `warnings`
-(`weak-skill`, `anchor-not-cited` and similar, which do not block the export), `triage` (groups, flagged and released
+(`weak-skill`, `anchor-not-cited` and similar, which do not block the export), `triage` (groups and flagged
 IDs) and `metrics` (calls, tokens, retries, latency). A bullet is accepted because its IDs exist and its text passes the
 rules; the gate cannot tell whether a skill's quote really shows that skill, or catch a mild embellishment. Read each
 bullet next to the commits and pull requests it cites before using it.

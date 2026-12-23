@@ -18,8 +18,8 @@ shows). Code does what it can verify (schemas, limits, the confirmed period, whi
 
 What the figure leaves to the text:
 
-- Activity files are one per repository. The triage runs in batches of at most 80 records, and a second call verifies the
-  flagged records (it can only confirm a flag, never add one).
+- Activity files are one per repository. The triage runs in batches of at most 80 records; flagged records are excluded
+  and listed by ID in the warnings.
 - With a ledger, a shared step after the triage places each group in a stable theme and asks the candidate what the evidence
   leaves unclear; the answers are the "Your answers" box in the figure.
 - Generation output goes through `assemble`, which takes employer, role and dates from the user, whatever the model wrote.

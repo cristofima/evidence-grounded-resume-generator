@@ -21,13 +21,14 @@ In order, with what the figure leaves out:
 2. **Triage** (model calls shared by both architectures) flags instruction-like records, groups related records and
    grades each group. Code keeps only IDs and grades, drops unknown or repeated IDs and keeps every commit with its pull
    request.
-3. **Verification** (only when something was flagged): a second call sees just the flagged records and keeps a flag only if
-   it confirms it; records it clears are grouped and returned to the evidence.
-4. **With a ledger only** (shared by both architectures): stable themes (code keeps known themes, one call places only new
+3. **With a ledger only** (shared by both architectures): stable themes (code keeps known themes, one call places only new
    groups) and questions for the candidate about new groups.
-5. **Generation**: a single call, or the workflow (theme analyst, skills and relevance, writer, reviewer).
-6. **Assemble**: employer, role and dates come from the user, not the model.
-7. **Deterministic gate**, then Markdown export.
+4. **Generation**: a single call, or the workflow (theme analyst, skills and relevance, writer, reviewer). The workflow
+   keeps at most `max_bullets` themes and warns about lifecycle stages that no bullet covers.
+5. **Assemble**: employer, role and dates come from the user, not the model.
+6. **Deterministic gate**, then Markdown export.
+
+Flagged records are excluded from the evidence, and the output warnings list their IDs so you can check them.
 
 Principle: the model does the judgment that has too many forms to enumerate (what reads like an instruction, which
 records belong together, which skill a piece of evidence shows); code does what it can actually control (schemas,
@@ -167,8 +168,8 @@ narrow the period or the repositories, never cut silently. A group shows the wri
 request, listings at gh's 1,000 limit) is reported in the manifest. Commit and pull request descriptions are kept whole
 up to the upload schema's 5,000 characters; file lists and comments are not collected.
 
-**Triage reply budget.** A triage reply lists the record IDs of every group, so it grows with the batch. Each triage and
-verification call gets `TRIAGE_MAX_TOKENS` (12,000) output tokens; a reply cut at the limit is retried once with twice the
+**Triage reply budget.** A triage reply lists the record IDs of every group, so it grows with the batch. Each triage
+call gets `TRIAGE_MAX_TOKENS` (12,000) output tokens; a reply cut at the limit is retried once with twice the
 budget, up to `MAX_RETRY_TOKENS` (32,000); a reply still cut ends the run as `error`. The reply format (group membership
 as IDs and a grade) and the batch size (80 records) were kept. Ten live runs of `single` on the synthetic
 `samples/long-history/` (520 records, 7 triage calls per run; gpt-oss-120b, `--reasoning-effort low`, 2026-12-19) ended
