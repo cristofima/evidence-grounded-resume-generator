@@ -107,13 +107,17 @@ def writer_analysis(analysis: dict[str, Any]) -> dict[str, Any]:
 
 
 def _theme_notes(analysis: dict[str, Any], bullets: list[dict[str, Any]], ctx: RunContext) -> list[str]:
-    """Warnings derived by code: themes set aside by the limit, and lifecycle stages with a theme but no bullet."""
+    """Warnings derived by code: themes set aside by the limit, and lifecycle stages with a theme but no bullet.
+
+    The writer still sees every evidence group, so a theme set aside counts as left out only if no bullet cites it.
+    """
     notes = []
-    left_out = analysis.get("leftOut", [])
+    set_aside = analysis.get("leftOut", [])
+    cited = {i for bullet in bullets for i in bullet["evidenceIds"]}
+    left_out = [theme for theme in set_aside if not cited.intersection(theme["evidenceIds"])]
     if left_out:
         notes.append(f"{len(left_out)} theme(s) beyond the limit of {ctx.max_bullets} bullets were left out.")
-    themes = [*analysis["clusters"], *left_out]
-    cited = {i for bullet in bullets for i in bullet["evidenceIds"]}
+    themes = [*analysis["clusters"], *set_aside]
     covered = {theme["stage"] for theme in themes if cited.intersection(theme["evidenceIds"])}
     missing = [stage for stage in STAGE_THEMES if stage != "other" and stage not in covered
                and any(theme["stage"] == stage for theme in themes)]

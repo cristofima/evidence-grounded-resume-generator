@@ -89,6 +89,18 @@ def test_themes_beyond_the_limit_are_left_out_and_uncovered_stages_are_named():
     assert any("lifecycle stages that have evidence: deploy" in w for w in warnings)
 
 
+def test_a_theme_set_aside_is_not_reported_as_left_out_when_a_bullet_cites_it():
+    class CitesEveryGroup(SimulatedProvider):
+        def _writer(self, payload):
+            reply = super()._writer(payload)
+            reply["bullets"][0]["evidenceIds"] = [e["id"] for c in payload["clusters"] for e in c["evidence"]]
+            return reply
+
+    result = run_workflow(raw_context("d1-clear-initiative", max_bullets=2), CitesEveryGroup())
+    assert result.themes["leftOut"]
+    assert not any("beyond the limit" in w for w in result.output["warnings"])
+
+
 def test_a_malformed_final_draft_is_a_schema_violation_not_a_crash(d1_raw):
     class Malformed(SimulatedProvider):
         def _single(self, payload):
