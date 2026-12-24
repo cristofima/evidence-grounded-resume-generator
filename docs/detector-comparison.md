@@ -34,6 +34,38 @@ with every score, verdict and reviewer reason, and a Markdown table, to `results
 `--price-output`, `--price-grounding` and `--price-date` with rates read from the AWS pricing page to record a cost
 estimate. `--detectors gate` runs without AWS.
 
+## Results (2026-12-24, us-east-1)
+
+One run of the gate and of each grounding tier, three of the reviewer per claim. Threshold 0.7, set before the run.
+
+| Flagged / checked | Gate | Grounding, Classic | Grounding, Standard | Reviewer, adjudicated |
+|---|---|---|---|---|
+| Supported claims (false positives) | 0/23 | 0/23 | 0/23 | 6/23 |
+| Wrong citation | 0/5 | 5/5 | 5/5 | 5/5 |
+| Technology not shown | 0/5 | 4/5 | 4/5 | 5/5 |
+| Unsupported outcome | 0/6 | 4/6 | 0/6 | 1/6 |
+| Skill not shown | 0/5 | 3/5 | 5/5 | 5/5 |
+| Overstated scope | 0/4 | 2/4 | 2/4 | 4/4 |
+| Added figure | 3/4 | 3/4 | 4/4 | 4/4 |
+| Unsupported leadership | 2/3 | 1/3 | 1/3 | 3/3 |
+| All defects | 5/32 | 22/32 | 21/32 | 27/32 |
+
+- **The raw reviewer verdict was `fail` for all 55 claims.** A one-claim draft breaks its completeness and style rules (no
+  summary, one bullet only, no stated result), so the verdict says nothing about support. The reviewer column counts a
+  claim only when a reason says the claim, its citation or its quote is not backed by the evidence.
+- **Its 6 false positives** were `s04` (a leadership verb that is not one), `s16` (a figure the candidate had confirmed)
+  and all four supported skills, `s20` to `s23` (quotes it wrongly called missing or not verbatim).
+- **The adjudication was done by an AI assistant** reading every reason, and no person has checked it yet. The labels of
+  `e05`, `e06`, `k02` and `s16` are debatable and were kept as first proposed.
+- **Classic and Standard differ most on unsupported outcomes** (4/6 against 0/6). Standard tier allows reasonable
+  inferences; here that let every added outcome pass.
+- **The grounding margin is thin.** The lowest supported claim scored 0.77 in Classic.
+- **A skill was sent to the grounding check as a sentence**, "The work demonstrates this skill: X". Another wording
+  could score differently.
+
+Usage: 110 grounding text units ($0.011 at $0.10 per 1,000, AWS pricing page read 2026-12-24), and 470,667 input and
+20,212 output tokens of Claude Haiku 4.5. The Haiku price was not read from an AWS page, so no reviewer cost is stated.
+
 ## Reading the results
 
 - The gate and the grounding check see only the cited records; the reviewer sees every evidence group, as in the
