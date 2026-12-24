@@ -73,8 +73,8 @@ the file also keeps each run's first draft (`firstDraft`), which `resume-evidenc
 joins result files and refuses ones made with different settings. `generate` writes the same block to `result.json`,
 with the scenario name and whether a ledger was used.
 
-To compare the gate with the Bedrock Guardrails grounding check and a model reviewer on labelled claims, see
-[docs/detector-comparison.md](docs/detector-comparison.md).
+To compare the gate with the Bedrock Guardrails grounding check and a model reviewer on labelled claims, and the triage
+with the prompt attack filter on injected records, see [docs/detector-comparison.md](docs/detector-comparison.md).
 
 To score outputs without knowing which architecture wrote them, make the results with `--keep-outputs` (or use
 `generate` runs, adding `--activity <evidence>` when it is not a sample), then:
