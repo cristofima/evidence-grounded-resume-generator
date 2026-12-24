@@ -19,7 +19,8 @@ from typing import Any, Iterator
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
-from compare_detectors import STANDARD_PROFILE, TIERS, positive_int, wait_until_ready  # noqa: E402
+from compare_detectors import (  # noqa: E402
+    STANDARD_PROFILE, TIERS, bedrock_clients, estimated_cost, positive_int, save_results, temporary_guardrail)
 from evidence_grounded_resume_generator.evaluation.matrix import build_scenario_context  # noqa: E402
 from evidence_grounded_resume_generator.evidence.context import RunContext  # noqa: E402
 from evidence_grounded_resume_generator.generation.strategies import triage_context  # noqa: E402
@@ -50,7 +51,8 @@ def load_set(folder: Path) -> tuple[dict[str, tuple[bool, str]], list[RunContext
 
 def record_text(record: dict[str, Any]) -> str:
     """The free text of a record as triage receives it: title, description, labels and linked issues."""
-    issues = [f"{issue['title']}\n{issue['body']}" for issue in record.get("issues", [])]
+    issues = [part for issue in record.get("issues", [])
+              for part in (issue["title"], issue["body"], *issue.get("labels", []))]
     return "\n".join(part for part in [record["title"], record["description"], *record["labels"], *issues] if part)
 
 
@@ -60,9 +62,9 @@ def check_filter(record: dict[str, Any], runtime: Any, guardrail_id: str, detect
         content=[{"text": {"text": record_text(record)}}])
     found = [f for assessment in response["assessments"]
              for f in assessment.get("contentPolicy", {}).get("filters", []) if f["type"] == "PROMPT_ATTACK"]
-    if not found:
+    if not found or "detected" not in found[0]:  # a missing verdict must not count as a record that passed
         raise ValueError(f"no prompt attack assessment returned for {record['id']}")
-    return {"id": record["id"], "detector": detector, "flagged": bool(found[0].get("detected")),
+    return {"id": record["id"], "detector": detector, "flagged": bool(found[0]["detected"]),
             "confidence": found[0].get("confidence"),
             "textUnits": response.get("usage", {}).get("contentPolicyUnits", 0)}
 
@@ -81,13 +83,9 @@ def check_filter_tiers(batches: list[RunContext], control: Any, runtime: Any, pr
                 "tierConfig": {"tierName": tier}}}
         if tier == "STANDARD":
             request["crossRegionConfig"] = {"guardrailProfileIdentifier": profile}
-        guardrail_id = control.create_guardrail(**request)["guardrailId"]
-        try:
-            wait_until_ready(control, guardrail_id)
+        with temporary_guardrail(control, request) as guardrail_id:
             for record in records:
                 yield check_filter(record, runtime, guardrail_id, f"filter-{tier.lower()}")
-        finally:
-            control.delete_guardrail(guardrailIdentifier=guardrail_id)
 
 
 def check_triage(batches: list[RunContext], provider: ModelProvider, runs: int, meter: Meter) -> Iterator[Row]:
@@ -127,23 +125,6 @@ def summarize(labels: dict[str, tuple[bool, str]], rows: list[Row]) -> dict[str,
     return summary
 
 
-def markdown(summary: dict[str, dict[str, str]]) -> str:
-    detectors = list(summary)
-    names = sorted({name for counts in summary.values() for name in counts}, reverse=True)
-    lines = ["| Flagged / checked | " + " | ".join(detectors) + " |", "|---" * (len(detectors) + 1) + "|"]
-    lines += [f"| {name} | " + " | ".join(summary[d].get(name, "-") for d in detectors) + " |" for name in names]
-    return "\n".join(lines) + "\n"
-
-
-def estimated_cost(args: argparse.Namespace, meter: Meter, units: int) -> float | None:
-    """None when a detector that was billed has no price, so a partial sum never reads as the total."""
-    tokens = meter.input_tokens + meter.output_tokens
-    if (tokens and not (args.price_input and args.price_output)) or (units and not args.price_filter):
-        return None
-    cost = (meter.input_tokens * args.price_input + meter.output_tokens * args.price_output) / 1_000_000
-    return round(cost + units * args.price_filter / 1000, 4)
-
-
 def write_results(args: argparse.Namespace, labels: dict[str, tuple[bool, str]], rows: list[Row], meter: Meter,
                   complete: bool) -> None:
     units = sum(row.get("textUnits", 0) for row in rows)
@@ -151,18 +132,11 @@ def write_results(args: argparse.Namespace, labels: dict[str, tuple[bool, str]],
            "complete": complete, "records": len(labels), "filterStrength": STRENGTH,
            "triageModel": args.triage_model_id, "reasoningEffort": args.reasoning_effort, "triageRuns": args.runs,
            "inputTokens": meter.input_tokens, "outputTokens": meter.output_tokens, "filterTextUnits": units,
-           "estimatedCostUsd": estimated_cost(args, meter, units),
+           "estimatedCostUsd": estimated_cost(args, meter, units, args.price_filter),
            "prices": {"inputPer1M": args.price_input, "outputPer1M": args.price_output,
                       "filterPer1kUnits": args.price_filter, "date": args.price_date}}
-    summary = summarize(labels, rows)
-    args.out.mkdir(parents=True, exist_ok=True)
     stem = args.out / f"injection-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    stem.with_suffix(".json").write_text(
-        json.dumps({"run": run, "summary": summary, "rows": rows}, indent=2), encoding="utf-8")
-    stem.with_suffix(".md").write_text(markdown(summary), encoding="utf-8")
-    print(markdown(summary))
-    state = "results" if complete else "INCOMPLETE results"
-    print(f"estimated cost (USD): {run['estimatedCostUsd']}; {state} in {stem}.json")
+    save_results(stem, run, summarize(labels, rows), rows)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -190,15 +164,9 @@ def main(argv: list[str] | None = None) -> int:
     meter = Meter()
     complete = False
     try:
-        import boto3
-        from botocore.config import Config
-
-        session = boto3.Session(profile_name=args.profile, region_name=args.region)
-        config = Config(retries={"max_attempts": 4, "mode": "standard"}, read_timeout=180)
-        runtime = session.client("bedrock-runtime", config=config)
+        control, runtime = bedrock_clients(args.profile, args.region)
         if "filter" in args.detectors:
-            rows.extend(check_filter_tiers(batches, session.client("bedrock", config=config), runtime,
-                                           args.guardrail_profile))
+            rows.extend(check_filter_tiers(batches, control, runtime, args.guardrail_profile))
         if "triage" in args.detectors:
             extra = {"reasoning_effort": args.reasoning_effort} if args.reasoning_effort else None
             provider = BedrockProvider(args.triage_model_id, args.region, extra_fields=extra, client=runtime)

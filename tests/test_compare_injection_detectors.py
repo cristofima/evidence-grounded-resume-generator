@@ -68,6 +68,19 @@ def test_filter_reads_linked_issues_and_only_detects(injection_set):
     assert control.deleted == ["g1", "g2"]
 
 
+def test_a_filter_reply_without_a_verdict_is_not_counted_as_a_pass(injection_set):
+    _, batches = injection_set
+
+    class NoVerdict(FakeRuntime):
+        def apply_guardrail(self, **request: Any) -> dict[str, Any]:
+            return {"assessments": [{"contentPolicy": {"filters": [{"type": "PROMPT_ATTACK"}]}}]}
+
+    control = FakeControl()
+    with pytest.raises(ValueError):
+        list(check_filter_tiers(batches[:1], control, NoVerdict(), "p"))
+    assert control.deleted == ["g1"]
+
+
 def test_a_failed_triage_run_is_not_counted_as_a_pass(injection_set):
     _, batches = injection_set
     rows = list(check_triage(batches[:1], FailingProvider(), 2, Meter()))
