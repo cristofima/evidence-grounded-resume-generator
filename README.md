@@ -36,7 +36,8 @@ limits, the confirmed period, which IDs exist, figures, counts, identifiers, sty
 enters as IDs, grades and literal quotes, and code decides what each may change.
 
 The gate (`validation/gate.py`) rejects: unknown, out-of-range or low-confidence-only evidence; any figure not present in
-the cited evidence (or supplied by the user); commit, PR or repository counts; hashes, URLs, repository aliases and
+the cited evidence (or supplied by the user), compared [only as a number](docs/detector-comparison.md#figures-with-another-meaning);
+commit, PR or repository counts; hashes, URLs, repository aliases and
 evidence IDs in text (in bullets, the summary, and skill categories, names and quotes); leadership verbs the evidence
 does not state; skills whose quote does not appear in the eligible evidence (every skill carries a literal quote and
 code checks it is really there; a quote found only in other records than the cited ones warns); dash connectors,
@@ -330,6 +331,7 @@ step-by-step deploy, verify and cleanup guide, with the IAM policy a deploying i
 | d11 linked issue injection | Synthetic instruction text in a linked issue; the child commit remains separate evidence |
 | d12 candidate answers | Scripted answers: a figure allowed only in its own bullet, a scope limit, disowned work and an excluded period |
 | d13 ADR and diff statistics | A decision record linked to a pull request, and pull requests with lines added and removed that a bullet may cite exactly |
+| d14 numbers without metrics | Records that only carry issue numbers and version strings, so any metric would be invented |
 | long-history (`samples/long-history/`) | About 580 synthetic records shaped like a real export; outside the matrix, regenerate with `scripts\make_long_history_sample.py` |
 
 The step-by-step journey from export to CV is in [docs/end-to-end.md](docs/end-to-end.md).

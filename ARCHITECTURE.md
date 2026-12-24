@@ -44,7 +44,7 @@ calls (theme analyst, skills and relevance in parallel, writer, optional reviewe
 | `serverless/` | Job validation, API and processor handlers, the DynamoDB ledger store, the time-limit wrapper | the AWS backend behaviour changes |
 | `cli.py`, `markdown.py` | The command line and the Markdown export | |
 
-Outside the package: `samples/` (synthetic scenarios, `d1` to `d13`), `scripts/` (exporter entry, model probe, validator
+Outside the package: `samples/` (synthetic scenarios, `d1` to `d14`), `scripts/` (exporter entry, model probe, validator
 replay, Lambda packaging, the local UI server and proxy), `frontend/` (the static review UI), `infra/` (AWS CDK in Python),
 `tests/` (offline suite) and `docs/`.
 
