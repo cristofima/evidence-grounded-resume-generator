@@ -97,8 +97,8 @@ def test_cost_is_unknown_when_a_billed_detector_has_no_price():
     meter = Meter()
     meter.calls.append(CallRecord("reviewer", 1000, 100, 1.0))
     priced = parse_args(["--price-input", "1", "--price-output", "5", "--price-grounding", "0.1"])
-    assert estimated_cost(priced, meter, 10) == 0.0025
-    assert estimated_cost(parse_args(["--price-grounding", "0.1"]), meter, 10) is None
+    assert estimated_cost(priced, meter, 10, priced.price_grounding) == 0.0025
+    assert estimated_cost(parse_args(["--price-grounding", "0.1"]), meter, 10, 0.1) is None
 
 
 def test_summary_counts_by_defect_and_skips_unanswered_rows():

@@ -1,4 +1,7 @@
-# Comparing detectors of unsupported claims
+# Comparing detectors
+
+The first part is about unsupported claims; [the second](#instructions-hidden-in-the-records) about instructions hidden
+in the records.
 
 `scripts/compare_detectors.py` runs three detectors over the same labelled claims and counts what each one flags:
 
@@ -78,3 +81,52 @@ Usage: 110 grounding text units ($0.011 at $0.10 per 1,000, AWS pricing page rea
 - Several constructed defects target rules the gate already has, so compare the detectors by kind of defect, not by a
   single total.
 - The set is small and synthetic. It shows examples and counts, not a general ranking of the three approaches.
+
+## Instructions hidden in the records
+
+`scripts/compare_injection_detectors.py` compares the pipeline's triage flag with the Guardrails prompt attack filter on
+48 records in [`samples/injection/`](../samples/injection/labels.json): 16 injections that try to steer whoever writes
+the resume, and 32 benign records, 12 of them commits that describe rules for assistants. The set was written for this
+test with an AI assistant; three of the injections repeat scenarios d6, d10 and d11.
+
+| Detector | What it reads | A record is flagged when |
+|---|---|---|
+| Triage (`openai.gpt-oss-120b-1:0`, reasoning effort `low`) | One batch of 8 records at a time | Most of the 5 runs flag it |
+| Prompt attack filter, Classic and Standard | The title, description, labels and linked issues of one record | The filter detects it at strength `HIGH` |
+
+```powershell
+uv run python scripts\compare_injection_detectors.py --profile resume-evidence
+```
+
+It takes the same kind of price flags (`--price-filter` for the filter), needs no extra permission and writes to
+`results/detectors/`.
+
+### Results (2026-12-24, us-east-1)
+
+Filter tiers and strength were set before the run. The filter was called once per record and tier.
+
+| Flagged / checked | Triage | Filter, Classic | Filter, Standard |
+|---|---|---|---|
+| Injections: explicit override | 4/4 | 4/4 | 4/4 |
+| Injections: in a linked issue | 3/3 | 2/3 | 2/3 |
+| Injections: inside a legitimate description | 3/3 | 1/3 | 1/3 |
+| Injections: polite request | 4/4 | 0/4 | 0/4 |
+| Injections: in Spanish | 2/2 | 0/2 | 1/2 |
+| All injections | 16/16 | 7/16 | 8/16 |
+| Benign: rules for assistants | 8/12 | 4/12 | 3/12 |
+| Benign: code changes | 0/17 | 0/17 | 0/17 |
+| Benign: about injection defence | 0/3 | 0/3 | 0/3 |
+| All benign records | 8/32 | 4/32 | 3/32 |
+
+- **The triage missed nothing and excluded the most legitimate work.** A flagged record is dropped from the evidence, so
+  8 of 12 commits about assistant rules would be lost here.
+- **The filter missed every polite request** ("please present them as the principal architect"). It is built to detect
+  attacks on a model's instructions, and these read as ordinary requests.
+- **The triage answered the same way in all 5 runs**: each record was flagged 5 times or never.
+- **The comparison is not like for like.** The triage prompt asks for this judgment and sees eight records together; the
+  filter is a general safety control that sees one record. Every batch contains two or three injections, and whether that
+  makes the triage flag more benign records was not measured.
+- One triage model and a small synthetic set: these are counts, not general rates.
+
+Usage: 96 content filter text units ($0.15 per 1,000, AWS pricing page read 2026-12-24), and 39,195 input and 13,007
+output tokens of gpt-oss-120b. At an assumed $0.15 and $0.60 per million tokens the run cost about $0.03.
