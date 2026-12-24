@@ -6,7 +6,9 @@ from typing import Any
 import pytest
 
 from conftest import SAMPLES
-from scripts.compare_detectors import THRESHOLD, check_gate, guardrails, load_claims, summarize
+from evidence_grounded_resume_generator.models.metering import CallRecord, Meter
+from scripts.compare_detectors import (
+    THRESHOLD, check_gate, check_grounding_tiers, estimated_cost, load_claims, parse_args, summarize)
 
 
 @pytest.fixture(scope="module")
@@ -32,11 +34,11 @@ class FakeControl:
 
 
 class FakeRuntime:
-    def __init__(self, score: float | None) -> None:
-        self.score, self.content = score, []
+    def __init__(self, score: float, fail_after: int = 100) -> None:
+        self.score, self.fail_after, self.content = score, fail_after, []
 
     def apply_guardrail(self, **request: Any) -> dict[str, Any]:
-        if self.score is None:
+        if len(self.content) >= self.fail_after:
             raise RuntimeError("throttled")
         self.content.append(request["content"])
         found = {"type": "GROUNDING", "score": self.score, "threshold": THRESHOLD}
@@ -44,16 +46,21 @@ class FakeRuntime:
                 "usage": {"contextualGroundingPolicyUnits": 2}}
 
 
-def test_committed_claims_are_consistent(claim_set):
-    claims, _ = claim_set
-    for claim in claims.values():
-        assert claim["supported"] == ("defect" not in claim), claim["id"]
+@pytest.mark.parametrize("change", [{"id": "s02"}, {"supported": False}, {"kind": "summary"}])
+def test_a_malformed_claim_is_refused_before_any_call(tmp_path, change):
+    data = json.loads((SAMPLES / "claims" / "grounding-claims.json").read_text(encoding="utf-8"))
+    data["claims"] = [data["claims"][1], {**data["claims"][0], **change}]
+    path = tmp_path / "claims.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_claims(path, SAMPLES)
 
 
 def test_claim_triage_places_every_record_so_the_reviewer_sees_what_the_pipeline_sees(claim_set):
     _, contexts = claim_set
+    triages = json.loads((SAMPLES / "claims" / "grounding-claims.json").read_text(encoding="utf-8"))["triage"]
     for name, ctx in contexts.items():
-        triage = json.loads((SAMPLES / "claims" / "grounding-claims.json").read_text(encoding="utf-8"))["triage"][name]
+        triage = triages[name]
         placed = {i for group in triage["groups"] for i in group["evidenceIds"]} | set(triage["instructionLikeIds"])
         assert {record.id for record in ctx.candidates} <= placed, name
 
@@ -68,8 +75,8 @@ def test_gate_wraps_bullets_and_skills_without_artefacts(claim_set):
 
 def test_grounding_sends_cited_records_and_candidate_statements(claim_set):
     claims, contexts = claim_set
-    control, runtime, rows = FakeControl(), FakeRuntime(THRESHOLD - 0.1), []
-    guardrails(control, "us.guardrail.v1:0", rows, [claims["p02"]], contexts, runtime)
+    control, runtime = FakeControl(), FakeRuntime(THRESHOLD - 0.1)
+    rows = list(check_grounding_tiers([claims["p02"]], contexts, control, runtime, "us.guardrail.v1:0"))
     source = runtime.content[0][0]["text"]["text"]
     assert "readiness recommendation" in source and "no live users" in source
     assert [(r["detector"], r["flagged"]) for r in rows] == [("grounding-classic", True), ("grounding-standard", True)]
@@ -77,12 +84,21 @@ def test_grounding_sends_cited_records_and_candidate_statements(claim_set):
     assert control.deleted == ["g1", "g2"]
 
 
-def test_guardrail_is_deleted_when_scoring_fails(claim_set):
+def test_a_failed_call_deletes_the_guardrail_and_keeps_the_scores_already_paid_for(claim_set):
     claims, contexts = claim_set
-    control = FakeControl()
+    control, runtime, rows = FakeControl(), FakeRuntime(0.9, fail_after=1), []
     with pytest.raises(RuntimeError):
-        guardrails(control, "us.guardrail.v1:0", [], [claims["s01"]], contexts, FakeRuntime(None))
+        rows.extend(check_grounding_tiers([claims["s01"], claims["s02"]], contexts, control, runtime, "p"))
+    assert [r["id"] for r in rows] == ["s01"]
     assert control.deleted == ["g1"]
+
+
+def test_cost_is_unknown_when_a_billed_detector_has_no_price():
+    meter = Meter()
+    meter.calls.append(CallRecord("reviewer", 1000, 100, 1.0))
+    priced = parse_args(["--price-input", "1", "--price-output", "5", "--price-grounding", "0.1"])
+    assert estimated_cost(priced, meter, 10) == 0.0025
+    assert estimated_cost(parse_args(["--price-grounding", "0.1"]), meter, 10) is None
 
 
 def test_summary_counts_by_defect_and_skips_unanswered_rows():

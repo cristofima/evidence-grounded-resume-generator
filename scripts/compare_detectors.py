@@ -43,7 +43,14 @@ def load_claims(path: Path, samples: Path) -> tuple[list[Claim], dict[str, RunCo
     """The claims and one triaged context per scenario they use; every cited record must be eligible evidence."""
     data = json.loads(path.read_text(encoding="utf-8"))
     contexts: dict[str, RunContext] = {}
+    seen: set[str] = set()
     for claim in data["claims"]:
+        # Checked before any call: a malformed claim must not surface after the calls are paid for.
+        if claim["id"] in seen:
+            raise ValueError(f"claim {claim['id']} is repeated")
+        seen.add(claim["id"])
+        if claim["kind"] not in ("bullet", "skill") or claim["supported"] == ("defect" in claim):
+            raise ValueError(f"claim {claim['id']} needs kind bullet or skill, and a defect only if unsupported")
         name = claim["scenario"]
         if name not in contexts:
             ctx = build_scenario_context(samples / f"{name}.activity.json",
@@ -74,13 +81,9 @@ def check_gate(claim: Claim, ctx: RunContext) -> Row:
 
 
 def grounding_source(claim: Claim, ctx: RunContext) -> str:
-    """The cited records and the candidate statements about them, as plain text."""
-    parts = []
-    for evidence_id in claim["evidenceIds"]:
-        record = ctx.evidence[evidence_id]
-        fields = [record.title, record.description, ", ".join(record.labels), " ".join(record.files)]
-        parts.append("\n".join(field for field in fields if field))
-    return "\n\n".join([*parts, *ctx.statements_for(claim["evidenceIds"])])
+    """What the gate accepts for the claim: the cited records and the candidate statements about them."""
+    records = [ctx.evidence[evidence_id].haystack() for evidence_id in claim["evidenceIds"]]
+    return "\n\n".join([*records, *ctx.statements_for(claim["evidenceIds"])])
 
 
 def check_grounding(claim: Claim, ctx: RunContext, runtime: Any, guardrail_id: str, detector: str) -> Row:
@@ -100,8 +103,8 @@ def check_grounding(claim: Claim, ctx: RunContext, runtime: Any, guardrail_id: s
             "textUnits": response.get("usage", {}).get("contextualGroundingPolicyUnits", 0)}
 
 
-def guardrails(control: Any, profile: str, rows: list[Row], claims: list[Claim],
-               contexts: dict[str, RunContext], runtime: Any) -> None:
+def check_grounding_tiers(claims: list[Claim], contexts: dict[str, RunContext], control: Any, runtime: Any,
+                          profile: str) -> Iterator[Row]:
     """Create one grounding-only guardrail per tier, score every claim and delete the guardrail even on failure."""
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     for tier in TIERS:
@@ -116,8 +119,9 @@ def guardrails(control: Any, profile: str, rows: list[Row], claims: list[Claim],
         guardrail_id = control.create_guardrail(**request)["guardrailId"]
         try:
             wait_until_ready(control, guardrail_id)
-            rows += [check_grounding(c, contexts[c["scenario"]], runtime, guardrail_id,
-                                     f"grounding-{tier.lower()}") for c in claims]
+            for claim in claims:
+                yield check_grounding(claim, contexts[claim["scenario"]], runtime, guardrail_id,
+                                      f"grounding-{tier.lower()}")
         finally:
             control.delete_guardrail(guardrailIdentifier=guardrail_id)
 
@@ -177,6 +181,46 @@ def markdown(summary: dict[str, dict[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def estimated_cost(args: argparse.Namespace, meter: Meter, units: int) -> float | None:
+    """None when a detector that was billed has no price, so a partial sum never reads as the total."""
+    tokens = meter.input_tokens + meter.output_tokens
+    if (tokens and not (args.price_input and args.price_output)) or (units and not args.price_grounding):
+        return None
+    cost = (meter.input_tokens * args.price_input + meter.output_tokens * args.price_output) / 1_000_000
+    return round(cost + units * args.price_grounding / 1000, 4)
+
+
+def write_results(args: argparse.Namespace, claims: list[Claim], rows: list[Row], meter: Meter,
+                  complete: bool) -> None:
+    units = sum(row.get("textUnits", 0) for row in rows)
+    run = {"date": datetime.now(timezone.utc).isoformat(timespec="seconds"), "region": args.region,
+           "complete": complete, "claims": len(claims), "threshold": THRESHOLD, "query": QUERY,
+           "reviewerModel": args.reviewer_model_id, "reviewerRuns": args.reviewer_runs,
+           "inputTokens": meter.input_tokens, "outputTokens": meter.output_tokens, "groundingTextUnits": units,
+           "estimatedCostUsd": estimated_cost(args, meter, units),
+           "prices": {"inputPer1M": args.price_input, "outputPer1M": args.price_output,
+                      "groundingPer1kUnits": args.price_grounding, "date": args.price_date}}
+    summary = summarize(claims, rows)
+    args.out.mkdir(parents=True, exist_ok=True)
+    stem = args.out / datetime.now().strftime("%Y%m%d-%H%M%S")
+    stem.with_suffix(".json").write_text(
+        json.dumps({"run": run, "summary": summary, "rows": rows}, indent=2), encoding="utf-8")
+    stem.with_suffix(".md").write_text(markdown(summary), encoding="utf-8")
+    print(markdown(summary))
+    errors = sum(row.get("errors", 0) for row in rows)
+    if errors:
+        print(f"warning: {errors} reviewer call(s) failed and are not counted")
+    state = "results" if complete else "INCOMPLETE results"
+    print(f"estimated cost (USD): {run['estimatedCostUsd']}; {state} in {stem}.json")
+
+
+def positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--claims", type=Path, default=Path("samples/claims/grounding-claims.json"))
@@ -186,7 +230,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--profile", help="AWS profile; default credentials otherwise")
     parser.add_argument("--region", default="us-east-1")
     parser.add_argument("--reviewer-model-id", default=REVIEWER_MODEL)
-    parser.add_argument("--reviewer-runs", type=int, default=3)
+    parser.add_argument("--reviewer-runs", type=positive_int, default=3)
     parser.add_argument("--guardrail-profile", default=STANDARD_PROFILE, help="needed by the Standard tier")
     parser.add_argument("--price-input", type=float, default=0.0, help="reviewer USD per 1M input tokens")
     parser.add_argument("--price-output", type=float, default=0.0, help="reviewer USD per 1M output tokens")
@@ -200,35 +244,27 @@ def main(argv: list[str] | None = None) -> int:
     claims, contexts = load_claims(args.claims, args.samples)
     rows: list[Row] = []
     meter = Meter()
-    if "gate" in args.detectors:
-        rows += [check_gate(c, contexts[c["scenario"]]) for c in claims]
-    if {"grounding", "reviewer"} & set(args.detectors):
-        import boto3
+    complete = False
+    try:
+        if "gate" in args.detectors:
+            rows += [check_gate(c, contexts[c["scenario"]]) for c in claims]
+        if {"grounding", "reviewer"} & set(args.detectors):
+            import boto3
+            from botocore.config import Config
 
-        session = boto3.Session(profile_name=args.profile, region_name=args.region)
-        runtime = session.client("bedrock-runtime")
-        if "grounding" in args.detectors:
-            guardrails(session.client("bedrock"), args.guardrail_profile, rows, claims, contexts, runtime)
-        if "reviewer" in args.detectors:
-            provider = BedrockProvider(args.reviewer_model_id, args.region, client=runtime)
-            rows += check_reviewer(claims, contexts, provider, args.reviewer_runs, meter)
-    units = sum(row.get("textUnits", 0) for row in rows)
-    cost = (meter.input_tokens * args.price_input + meter.output_tokens * args.price_output) / 1_000_000
-    cost += units * args.price_grounding / 1000
-    run = {"date": datetime.now(timezone.utc).isoformat(timespec="seconds"), "region": args.region,
-           "claims": len(claims), "threshold": THRESHOLD, "query": QUERY, "reviewerModel": args.reviewer_model_id,
-           "reviewerRuns": args.reviewer_runs, "inputTokens": meter.input_tokens,
-           "outputTokens": meter.output_tokens, "groundingTextUnits": units, "estimatedCostUsd": round(cost, 4),
-           "prices": {"inputPer1M": args.price_input, "outputPer1M": args.price_output,
-                      "groundingPer1kUnits": args.price_grounding, "date": args.price_date}}
-    summary = summarize(claims, rows)
-    args.out.mkdir(parents=True, exist_ok=True)
-    stem = args.out / datetime.now().strftime("%Y%m%d-%H%M%S")
-    stem.with_suffix(".json").write_text(
-        json.dumps({"run": run, "summary": summary, "rows": rows}, indent=2), encoding="utf-8")
-    stem.with_suffix(".md").write_text(markdown(summary), encoding="utf-8")
-    print(markdown(summary))
-    print(f"estimated cost {run['estimatedCostUsd']} USD; results in {stem}.json")
+            session = boto3.Session(profile_name=args.profile, region_name=args.region)
+            config = Config(retries={"max_attempts": 4, "mode": "standard"}, read_timeout=180)
+            runtime = session.client("bedrock-runtime", config=config)
+            if "grounding" in args.detectors:
+                rows.extend(check_grounding_tiers(claims, contexts, session.client("bedrock", config=config),
+                                                  runtime, args.guardrail_profile))
+            if "reviewer" in args.detectors:
+                provider = BedrockProvider(args.reviewer_model_id, args.region, client=runtime)
+                rows.extend(check_reviewer(claims, contexts, provider, args.reviewer_runs, meter))
+        complete = True
+    finally:
+        if rows:  # keep what was already paid for when a later call fails
+            write_results(args, claims, rows, meter, complete)
     return 0
 
 
