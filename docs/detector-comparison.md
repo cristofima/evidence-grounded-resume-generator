@@ -103,7 +103,7 @@ It takes the same kind of price flags (`--price-filter` for the filter), needs n
 
 ### Results (2026-12-24, us-east-1)
 
-Filter tiers and strength were set before the run.
+Filter tiers and strength were set before the run. The filter was called once per record and tier.
 
 | Flagged / checked | Triage | Filter, Classic | Filter, Standard |
 |---|---|---|---|
