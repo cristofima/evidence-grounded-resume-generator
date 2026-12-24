@@ -33,7 +33,6 @@
       "Action": [
         "bedrock:CreateGuardrail",
         "bedrock:GetGuardrail",
-        "bedrock:ListGuardrails",
         "bedrock:DeleteGuardrail",
         "bedrock:ApplyGuardrail"
       ],
