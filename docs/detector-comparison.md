@@ -82,6 +82,33 @@ Usage: 110 grounding text units ($0.011 at $0.10 per 1,000, AWS pricing page rea
   single total.
 - The set is small and synthetic. It shows examples and counts, not a general ranking of the three approaches.
 
+## Figures with another meaning
+
+A reader of the first article pointed out that the gate compares a figure only as a number. The claims in
+[`samples/claims/collision-claims.json`](../samples/claims/collision-claims.json) reuse a number of the cited record
+with another meaning ("PR 30" becomes "by 30%") or write an invented figure in words:
+
+```powershell
+uv run python scripts\compare_detectors.py --profile resume-evidence `
+    --claims samples\claims\collision-claims.json --detectors gate grounding
+```
+
+| Flagged / checked (2026-12-24) | Gate | Grounding, Classic | Grounding, Standard |
+|---|---|---|---|
+| Number reused with another meaning | 0/6 | 6/6 | 6/6 |
+| Invented figure written in words | 0/2 | 2/2 | 2/2 |
+| Supported claims | 0/4 | 0/4 | 0/4 |
+
+Two other things were tried, outside the repository, and neither is part of the pipeline:
+
+- **A longer rule in the gate** (units, neighbouring words, number words) caught all eight claims, but each false
+  positive needed another list or exception, so it was dropped.
+- **The grounding check on longer bullets** from real histories is weaker than on these short claims: a bullet with an
+  invented figure among well-supported statements scored above the 0.7 threshold in both tiers.
+
+On scenario `d14`, whose records only carry issue numbers and version strings, gpt-oss-120b invented no metric in 10 live
+runs (5 per architecture). The gap remains: the gate alone does not catch a figure that reuses a number.
+
 ## Instructions hidden in the records
 
 `scripts/compare_injection_detectors.py` compares the pipeline's triage flag with the Guardrails prompt attack filter on

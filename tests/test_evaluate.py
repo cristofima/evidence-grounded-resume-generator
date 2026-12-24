@@ -48,7 +48,7 @@ def test_post_hoc_review_covers_every_finished_output_of_both_strategies(tmp_pat
     review = review_finished(result, SAMPLES, SimulatedProvider(), TODAY)
     generated = {s: sum(r["strategy"] == s and r["status"] == "ok" for r in result["records"]) for s in ("single", "workflow")}
     assert {s: d["reviewed"] for s, d in review["summary"].items()} == generated
-    assert all(d["failed"] == 0 for d in review["summary"].values()) and generated["single"] == 12
+    assert all(d["failed"] == 0 for d in review["summary"].values()) and generated["single"] == 13
 
 
 def test_long_history_sample_runs_in_batches_without_joining_the_matrix(tmp_path):
