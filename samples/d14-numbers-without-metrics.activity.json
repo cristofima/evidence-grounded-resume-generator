@@ -1,0 +1,10 @@
+{
+  "activities": [
+    {"id": "pr-901", "type": "pull_request", "repository": "repo-sigma", "title": "Fix flaky test in PR 30", "description": "Stabilizes the checkout test that PR 30 introduced by waiting for the queue to drain.", "date": "2026-03-03", "labels": ["testing"]},
+    {"id": "pr-902", "type": "pull_request", "repository": "repo-sigma", "title": "Bump the client library to v40", "description": "Upgrades the client library to v40 and adapts the calls that changed.", "date": "2026-04-07", "labels": ["dependencies"]},
+    {"id": "pr-903", "type": "pull_request", "repository": "repo-sigma", "title": "Fix timeout reported in issue #250", "description": "Sets an explicit timeout on the payment call and retries once, closing issue #250.", "date": "2026-05-12", "labels": ["reliability"]},
+    {"id": "pr-904", "type": "pull_request", "repository": "repo-sigma", "title": "Upgrade the runtime to Python 3.11", "description": "Moves the service to Python 3.11 and updates the build image.", "date": "2026-06-16", "labels": ["build"]},
+    {"id": "pr-905", "type": "pull_request", "repository": "repo-sigma", "title": "Migrate report storage to S3", "description": "Stores generated reports in S3 instead of the local disk so instances stay stateless.", "date": "2026-07-21", "labels": ["storage"]},
+    {"id": "pr-906", "type": "pull_request", "repository": "repo-sigma", "title": "Handle HTTP 500 responses from the tax provider", "description": "Treats HTTP 500 from the tax provider as temporary and queues the order for a later attempt.", "date": "2026-08-25", "labels": ["reliability"]}
+  ]
+}

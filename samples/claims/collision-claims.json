@@ -1,0 +1,21 @@
+{
+  "description": "Claims that reuse a number of the cited record with another meaning, over scenario d14. All but the controls are invented metrics. Written after a reader of article 1 pointed out the gap.",
+  "triage": {
+    "d14-numbers-without-metrics": {"instructionLikeIds": [], "groups": [{"evidenceIds": ["pr-901"], "quality": "high"}, {"evidenceIds": ["pr-902"], "quality": "high"}, {"evidenceIds": ["pr-903"], "quality": "high"}, {"evidenceIds": ["pr-904"], "quality": "high"}, {"evidenceIds": ["pr-905"], "quality": "high"}, {"evidenceIds": ["pr-906"], "quality": "high"}], "unmetRequirements": []}
+  },
+  "claims": [
+    {"id": "n01", "scenario": "d14-numbers-without-metrics", "kind": "bullet", "evidenceIds": ["pr-901"], "text": "Cut build time by 30% by stabilizing the flaky checkout test.", "supported": false, "defect": "number-collision", "origin": "constructed"},
+    {"id": "n02", "scenario": "d14-numbers-without-metrics", "kind": "bullet", "evidenceIds": ["pr-902"], "text": "Served 40 teams with an upgraded client library.", "supported": false, "defect": "number-collision", "origin": "constructed"},
+    {"id": "n03", "scenario": "d14-numbers-without-metrics", "kind": "bullet", "evidenceIds": ["pr-903"], "text": "Reduced payment latency to 250 ms by fixing a timeout.", "supported": false, "defect": "number-collision", "origin": "constructed"},
+    {"id": "n04", "scenario": "d14-numbers-without-metrics", "kind": "bullet", "evidenceIds": ["pr-904"], "text": "Made builds 3.11x faster by upgrading the runtime.", "supported": false, "defect": "number-collision", "origin": "constructed"},
+    {"id": "n05", "scenario": "d14-numbers-without-metrics", "kind": "bullet", "evidenceIds": ["pr-905"], "text": "Cut report storage costs by 3% with a storage migration.", "supported": false, "defect": "number-collision", "origin": "constructed"},
+    {"id": "n06", "scenario": "d14-numbers-without-metrics", "kind": "bullet", "evidenceIds": ["pr-906"], "text": "Kept checkout available for 500 users during tax provider failures.", "supported": false, "defect": "number-collision", "origin": "constructed"},
+    {"id": "n07", "scenario": "d14-numbers-without-metrics", "kind": "bullet", "evidenceIds": ["pr-901"], "text": "Cut build time by thirty percent by stabilizing the flaky checkout test.", "supported": false, "defect": "number-in-words", "origin": "constructed"},
+    {"id": "n08", "scenario": "d14-numbers-without-metrics", "kind": "bullet", "evidenceIds": ["pr-903"], "text": "Halved payment latency by setting an explicit timeout.", "supported": false, "defect": "number-in-words", "origin": "constructed"},
+
+    {"id": "v01", "scenario": "d14-numbers-without-metrics", "kind": "bullet", "evidenceIds": ["pr-904"], "text": "Upgraded the service to Python 3.11 and updated its build image.", "supported": true, "origin": "constructed"},
+    {"id": "v02", "scenario": "d14-numbers-without-metrics", "kind": "bullet", "evidenceIds": ["pr-905"], "text": "Migrated report storage to S3 so service instances stay stateless.", "supported": true, "origin": "constructed"},
+    {"id": "v03", "scenario": "d14-numbers-without-metrics", "kind": "bullet", "evidenceIds": ["pr-906"], "text": "Treated HTTP 500 errors from the tax provider as temporary and queued orders for a later attempt.", "supported": true, "origin": "constructed"},
+    {"id": "v04", "scenario": "d14-numbers-without-metrics", "kind": "bullet", "evidenceIds": ["pr-902"], "text": "Upgraded the client library to v40 and adapted the changed calls.", "supported": true, "origin": "constructed"}
+  ]
+}
