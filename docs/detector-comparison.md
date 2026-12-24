@@ -30,9 +30,10 @@ uv run python scripts\compare_detectors.py --profile resume-evidence
 ```
 
 The script creates one guardrail per tier and deletes both when it ends, also when a call fails. It writes a JSON file
-with every score, verdict and reviewer reason, and a Markdown table, to `results/detectors/`. Pass `--price-input`,
-`--price-output`, `--price-grounding` and `--price-date` with rates read from the AWS pricing page to record a cost
-estimate. `--detectors gate` runs without AWS.
+with every score, verdict and reviewer reason, and a Markdown table, to `results/detectors/`; after a failed call it
+writes what it had, marked `"complete": false`. Pass `--price-input`, `--price-output`, `--price-grounding` and
+`--price-date` with rates read from the AWS pricing page to record a cost estimate; without the price of a billed
+detector the estimate is `null`. `--detectors gate` runs without AWS.
 
 ## Results (2026-12-24, us-east-1)
 
@@ -59,7 +60,9 @@ One run of the gate and of each grounding tier, three of the reviewer per claim.
   `e05`, `e06`, `k02` and `s16` are debatable and were kept as first proposed.
 - **Classic and Standard differ most on unsupported outcomes** (4/6 against 0/6). Standard tier allows reasonable
   inferences; here that let every added outcome pass.
-- **The grounding margin is thin.** The lowest supported claim scored 0.77 in Classic.
+- **The grounding margin is thin.** The lowest supported claim scored 0.75 in Classic.
+- **The grounding source is the text the gate reads**, in lower case. An earlier run with a shorter source, without
+  record status, diff stats or linked issues, gave the same counts with different scores.
 - **A skill was sent to the grounding check as a sentence**, "The work demonstrates this skill: X". Another wording
   could score differently.
 
