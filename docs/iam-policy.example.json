@@ -28,6 +28,20 @@
       "Resource": "*"
     },
     {
+      "Sid": "ManageAndApplyGuardrails",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:CreateGuardrail",
+        "bedrock:GetGuardrail",
+        "bedrock:DeleteGuardrail",
+        "bedrock:ApplyGuardrail"
+      ],
+      "Resource": [
+        "arn:aws:bedrock:*:<ACCOUNT_ID>:guardrail/*",
+        "arn:aws:bedrock:*:<ACCOUNT_ID>:guardrail-profile/*"
+      ]
+    },
+    {
       "Sid": "MarketplaceFirstUseOfThirdPartyModels",
       "Effect": "Allow",
       "Action": ["aws-marketplace:ViewSubscriptions", "aws-marketplace:Subscribe"],
