@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -47,6 +48,14 @@ def test_committed_claims_are_consistent(claim_set):
     claims, _ = claim_set
     for claim in claims.values():
         assert claim["supported"] == ("defect" not in claim), claim["id"]
+
+
+def test_claim_triage_places_every_record_so_the_reviewer_sees_what_the_pipeline_sees(claim_set):
+    _, contexts = claim_set
+    for name, ctx in contexts.items():
+        triage = json.loads((SAMPLES / "claims" / "grounding-claims.json").read_text(encoding="utf-8"))["triage"][name]
+        placed = {i for group in triage["groups"] for i in group["evidenceIds"]} | set(triage["instructionLikeIds"])
+        assert {record.id for record in ctx.candidates} <= placed, name
 
 
 def test_gate_wraps_bullets_and_skills_without_artefacts(claim_set):
