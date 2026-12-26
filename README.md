@@ -26,24 +26,26 @@ In order, with what the figure leaves out:
 4. **Generation**: a single call, or the workflow (theme analyst, skills and relevance, writer, reviewer). The workflow
    keeps at most `max_bullets` themes and warns about lifecycle stages that no bullet covers.
 5. **Assemble**: employer, role and dates come from the user, not the model.
-6. **Deterministic gate**, then Markdown export.
+6. **Deterministic gate** and a [claim judge](docs/claim-judge.md), then Markdown export.
 
 Flagged records are excluded from the evidence, and the output warnings list their IDs so you can check them.
 
 Principle: the model does the judgment that has too many forms to enumerate (what reads like an instruction, which
 records belong together, which skill a piece of evidence shows); code does what it can actually control (schemas,
-limits, the confirmed period, which IDs exist, figures, counts, identifiers, style). A model judgment only ever
+limits, the confirmed period, which IDs exist, identifiers, punctuation). A model judgment only ever
 enters as IDs, grades and literal quotes, and code decides what each may change.
 
-The gate (`validation/gate.py`) rejects: unknown, out-of-range or low-confidence-only evidence; any figure not present in
-the cited evidence (or supplied by the user), compared [only as a number](docs/detector-comparison.md#figures-with-another-meaning);
-commit, PR or repository counts; hashes, URLs, repository aliases and
-evidence IDs in text (in bullets, the summary, and skill categories, names and quotes); leadership verbs the evidence
-does not state; skills whose quote does not appear in the eligible evidence (every skill carries a literal quote and
-code checks it is really there; a quote found only in other records than the cited ones warns); dash connectors,
-cliches, bullets over 340 characters (three lines) and lead verbs used more than twice. It also warns when a bullet cites an
+The gate (`validation/gate.py`) rejects: unknown, out-of-range or low-confidence-only evidence; hashes, URLs, repository
+aliases and evidence IDs in text (in bullets, the summary, and skill categories, names and quotes); text shaped like code;
+skills whose quote does not appear in the eligible evidence (every skill carries a literal quote and code checks it is
+really there; a quote found only in other records than the cited ones warns); dash connectors, bullets over 340
+characters (three lines) and lead verbs used more than twice. It also warns when a bullet cites an
 initiative's commits but not its pull request (`anchor-not-cited`), since the evidence drawer would then show scaffold
-commits under a claim that the pull request describes. Both architectures get one repair or
+commits under a claim that the pull request describes.
+
+What a text claims has no fixed format, so a [claim judge](docs/claim-judge.md) reads it in the CLI and the matrix:
+unsupported figures and leadership, lengths of experience and record counts **block**, scope and cliches **warn**, and a
+summary that stays unsupported is left out. Both architectures get one repair or
 revision call, then the result is `violations` and cannot be exported. Replies from the triage and from intermediate
 workflow stages (analyst, skills, relevance, reviewer) are checked against their stage schema, with one corrective
 retry; a reply that still does not fit ends the run as `error` instead of crashing the matrix.

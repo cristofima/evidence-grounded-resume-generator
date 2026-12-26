@@ -37,7 +37,7 @@ calls (theme analyst, skills and relevance in parallel, writer, optional reviewe
 | `contracts/` | The public JSON schemas (activity input, CV output) and the per-stage schemas | the input or output format changes |
 | `collection/` | The local exporter behind `scripts/export_activity.py`: git, gh, ADRs, diff statistics, aliases, manifest | you collect new evidence |
 | `evidence/` | Validation of uploads, `Triage`, `RunContext`, themes, candidate facts and the ledger | evidence handling or memory between runs changes |
-| `generation/` | The two strategies, the versioned prompts and `prompt_files/` | prompts or the step sequence change |
+| `generation/` | The two strategies, the claim judge, the versioned prompts and `prompt_files/` | prompts or the step sequence change |
 | `models/` | The provider contract, the Bedrock Converse provider, metering, the offline simulated provider | you add or tune a model integration |
 | `validation/` | The deterministic gate and its text helpers | what may be exported changes |
 | `evaluation/` | The scenario matrix, acceptance criteria, post-hoc review, run metadata, blinded scoring sheet | you measure |
