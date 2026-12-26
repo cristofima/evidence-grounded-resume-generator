@@ -153,6 +153,22 @@ lists gpt-oss-120b at USD 0.15 input and USD 0.60 output per million tokens; [Am
 lists Claude Sonnet 4.6 US cross-Region inference at USD 3.30 input and USD 16.50 output per million tokens. This is
 an estimate from reported token usage and public rates, not an AWS bill.
 
+### Theme selection (v24 and v25)
+
+The analyst prompt distinguishes work that must be combined to deliver one outcome from changes that can ship
+independently. A feature stays with its routine tests, but an independently useful verification mechanism can be a
+separate theme. This changes the analyst, not the judge or the scenario minimums.
+
+In five repeats each of d10 and d14 per architecture, v24 met 10/10 single and 6/10 workflow expectations. V25
+met 10/10 in both architectures. In the v25 focused run, all 20 accepted outputs passed deterministic replay. The
+focused scenarios informed the prompt change, so this is a regression check, not a blind result.
+
+The full v25 matrix ran from clean commit `ad924bf` on the same 14 scenarios and settings as v23. Single met
+70/70 expectations and workflow met 66/70. D14 passed all five workflow repeats. The remaining workflow misses
+were merged themes in one d10 run, two d12 skills replies that failed schema validation after retry, and one d7
+run with no bullets after revision. None was a final claim-judge block. Deterministic replay found no violations
+in the 127 accepted outputs. The all-expectations criterion remains unmet.
+
 ## Reproduce
 
 ```powershell
@@ -175,6 +191,8 @@ uv run python scripts\validate_judge.py --figure-claims samples\claims\collision
 A detection must match the expected category. The report counts warning and blocking runs separately, and an evaluation
 with failed calls or a missed threshold exits nonzero after saving its results. `scripts/revalidate.py` replays only the
 deterministic gate; it does not repeat or adjudicate the judge's semantic findings.
+For matrix runs, `--keep-outputs` saves `firstPassViolations` with the first draft, including the text of the
+blocking findings rather than just their category codes. Without that flag the detailed first-pass findings are not saved.
 
 To reproduce the focused d10 check, including the strict warnings threshold:
 
