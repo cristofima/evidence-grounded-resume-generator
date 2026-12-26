@@ -92,6 +92,29 @@ The separate collision regression run from the versioned fixture blocked all 40 
 category and neither blocked nor warned on the 20 controls. It made 10 Sonnet calls with no provider errors, using
 13,905 input and 1,601 output tokens. Neither set measures how often resume drafts contain unsupported claims.
 
+### Matched matrix (2026-12-26, us-east-1)
+
+Both arms used gpt-oss-120b as writer (`prompt` structured mode, low reasoning), the same 14 synthetic scenarios,
+and five runs per scenario and architecture. The clean checkouts were `e884b3d` (v21 control) and `833b0a2`
+(v22 with the Sonnet 4.6 judge).
+
+| Arm | Single expectations met | Workflow expectations met | Single first-pass clean | Workflow first-pass clean |
+|---|---:|---:|---:|---:|
+| v21 control | 69/70 | 63/70 | 88% | 71% |
+| v22 with judge | 69/70 | 64/70 | 88% | 69% |
+
+Both arms failed the all-expectations criterion. Similar totals do not mean identical outcomes: in v22 single, the
+judge blocked a d10 bullet for an unsupported figure ("multi-path escalation"), even though the cited
+`commit-8022` explicitly describes three escalation paths. The v22 d12 summary omission is different: the candidate
+confirmed the release time for `pr-501`, but the summary is not allowed to reuse a group-specific figure. The other
+v22 expectation failures were in workflow: five outputs fell below the bullet minimum, and one run returned an
+invalid skills reply after retry. Workflow includes one run with no bullets in those five.
+
+The v22 deterministic replay found no violations in 127 accepted outputs. That is not a semantic replay. Final
+v22 reports contained 57 scope warnings and 45 cliche warnings; these have not been fully adjudicated.
+The v21 control made 512 calls (1,323,577 input and 265,972 output tokens). V22 made 940 calls (2,004,267 input and
+295,863 output tokens), including 654,804 judge input and 28,028 judge output tokens. No dated USD rate was verified.
+
 ## Reproduce
 
 ```powershell
