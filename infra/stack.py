@@ -69,12 +69,13 @@ class ResumeEvidenceStack(Stack):
         allowed_origin: str,
         lambda_asset_path: Path,
         reviewer_model_id: str | None = None,
+        judge_model_id: str | None = None,
         routed_regions: Sequence[str] = (),
         step_functions: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
-        for configured in (model_id, reviewer_model_id):
+        for configured in (model_id, reviewer_model_id, judge_model_id):
             if configured and _geo(configured) not in (None, "global") and not routed_regions:
                 raise ValueError("An inference profile needs the Regions it routes to (bedrockRoutedRegions)")
         if not lambda_asset_path.is_dir():
@@ -118,6 +119,7 @@ class ResumeEvidenceStack(Stack):
                 s3.LifecycleRule(prefix="uploads/", expiration=Duration.days(7)),
                 s3.LifecycleRule(prefix="results/", expiration=Duration.days(7)),
                 s3.LifecycleRule(prefix="runs/", expiration=Duration.days(7)),
+                s3.LifecycleRule(prefix="export-checks/", expiration=Duration.days(7)),
                 s3.LifecycleRule(abort_incomplete_multipart_upload_after=Duration.days(1)),
             ],
             auto_delete_objects=True,
@@ -131,6 +133,7 @@ class ResumeEvidenceStack(Stack):
             removal_policy=RemovalPolicy.DESTROY,
         )
         reviewer_environment = {"BEDROCK_REVIEWER_MODEL_ID": reviewer_model_id} if reviewer_model_id else {}
+        judge_environment = {"BEDROCK_JUDGE_MODEL_ID": judge_model_id} if judge_model_id else {}
         api_function = lambda_.Function(
             self,
             "JobApi",
@@ -144,6 +147,7 @@ class ResumeEvidenceStack(Stack):
                 "LEDGER_TABLE_NAME": ledgers.table_name,
                 "UPLOAD_BUCKET": uploads.bucket_name,
                 **reviewer_environment,  # the API refuses `reviewer: true` when no reviewer is configured
+                **judge_environment,
             },
             log_group=logs.LogGroup(
                 self,
@@ -168,6 +172,7 @@ class ResumeEvidenceStack(Stack):
                 "BEDROCK_MODEL_ID": model_id,
                 "BEDROCK_EXTRA_FIELDS": json.dumps(extra_fields),
                 **reviewer_environment,
+                **judge_environment,
             },
             max_event_age=Duration.hours(1),
             retry_attempts=2,
@@ -207,7 +212,7 @@ class ResumeEvidenceStack(Stack):
         processor.add_to_role_policy(
             iam.PolicyStatement(
                 actions=["s3:GetObject"],
-                resources=[uploads.arn_for_objects("uploads/*")],
+                resources=[uploads.arn_for_objects("uploads/*"), uploads.arn_for_objects("results/*")],
             )
         )
         processor.add_to_role_policy(
@@ -216,7 +221,7 @@ class ResumeEvidenceStack(Stack):
                 resources=[uploads.arn_for_objects("results/*")],
             )
         )
-        for invoked in dict.fromkeys(filter(None, (model_id, reviewer_model_id))):
+        for invoked in dict.fromkeys(filter(None, (model_id, reviewer_model_id, judge_model_id))):
             for statement in bedrock_invoke_statements(invoked, routed_regions):
                 processor.add_to_role_policy(statement)
         uploads.add_event_notification(
@@ -224,10 +229,29 @@ class ResumeEvidenceStack(Stack):
             s3_notifications.LambdaDestination(processor),
             s3.NotificationKeyFilter(prefix="uploads/", suffix="/activity.json"),
         )
+        if judge_model_id:
+            edit_objects = uploads.arn_for_objects("export-checks/*/edit.json")
+            validation_objects = uploads.arn_for_objects("export-checks/*/result.json")
+            for function, reads, writes in ((api_function, [edit_objects, validation_objects], edit_objects),
+                                             (processor, [edit_objects], validation_objects)):
+                function.add_to_role_policy(iam.PolicyStatement(
+                    actions=["s3:GetObject"], resources=reads))
+                function.add_to_role_policy(iam.PolicyStatement(actions=["s3:PutObject"], resources=[writes]))
+            api_function.add_to_role_policy(iam.PolicyStatement(
+                actions=["s3:ListBucket"], resources=[uploads.bucket_arn],
+                conditions={"StringLike": {"s3:prefix": ["export-checks/*"]}}))
+            processor.add_to_role_policy(iam.PolicyStatement(
+                actions=["s3:ListBucket"], resources=[uploads.bucket_arn],
+                conditions={"StringLike": {"s3:prefix": ["uploads/*", "results/*"]}}))
+            processor.add_to_role_policy(iam.PolicyStatement(actions=["dynamodb:PutItem"], resources=[jobs.table_arn],
+                conditions={"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["export#*"]}}))
+            uploads.add_event_notification(
+                s3.EventType.OBJECT_CREATED, s3_notifications.LambdaDestination(processor),
+                s3.NotificationKeyFilter(prefix="export-checks/", suffix="/edit.json"))
         if step_functions:
             self._workflow_state_machine(
                 jobs=jobs, uploads=uploads, processor=processor, model_id=model_id, extra_fields=extra_fields,
-                reviewer_model_id=reviewer_model_id, routed_regions=routed_regions,
+                reviewer_model_id=reviewer_model_id, judge_model_id=judge_model_id, routed_regions=routed_regions,
                 asset=lambda_.Code.from_asset(str(lambda_asset_path)))
 
         api = apigateway.RestApi(
@@ -270,11 +294,15 @@ class ResumeEvidenceStack(Stack):
             apigateway.LambdaIntegration(api_function),
             authorization_type=apigateway.AuthorizationType.IAM,
         )
-        job_resource.add_resource("export").add_method(
+        export_resource = job_resource.add_resource("export")
+        export_resource.add_method(
             "POST",
             apigateway.LambdaIntegration(api_function),
             authorization_type=apigateway.AuthorizationType.IAM,
         )
+        if judge_model_id:
+            export_resource.add_resource("{validationId}").add_method(
+                "GET", apigateway.LambdaIntegration(api_function), authorization_type=apigateway.AuthorizationType.IAM)
         ledger_resource = api.root.add_resource("ledgers").add_resource("{ledgerId}")
         ledger_resource.add_resource("questions").add_method(
             "GET",
@@ -301,6 +329,7 @@ class ResumeEvidenceStack(Stack):
         model_id: str,
         extra_fields: dict[str, Any],
         reviewer_model_id: str | None,
+        judge_model_id: str | None,
         routed_regions: Sequence[str],
         asset: lambda_.Code,
     ) -> None:
@@ -311,6 +340,7 @@ class ResumeEvidenceStack(Stack):
             "BEDROCK_MODEL_ID": model_id,
             "BEDROCK_EXTRA_FIELDS": json.dumps(extra_fields),
             **({"BEDROCK_REVIEWER_MODEL_ID": reviewer_model_id} if reviewer_model_id else {}),
+            **({"BEDROCK_JUDGE_MODEL_ID": judge_model_id} if judge_model_id else {}),
         }
         step_function = lambda_.Function(
             self,
@@ -335,7 +365,7 @@ class ResumeEvidenceStack(Stack):
         step_function.add_to_role_policy(iam.PolicyStatement(
             actions=["s3:ListBucket"], resources=[uploads.bucket_arn],
             conditions={"StringLike": {"s3:prefix": ["runs/*"]}}))
-        for invoked in dict.fromkeys(filter(None, (model_id, reviewer_model_id))):
+        for invoked in dict.fromkeys(filter(None, (model_id, reviewer_model_id, judge_model_id))):
             for statement in bedrock_invoke_statements(invoked, routed_regions):
                 step_function.add_to_role_policy(statement)
 

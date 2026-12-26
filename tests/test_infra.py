@@ -120,6 +120,28 @@ def test_inference_profile_permission_is_the_profile_and_the_models_it_routes_to
         assert variables["BEDROCK_REVIEWER_MODEL_ID"] == "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 
 
+@pytest.mark.parametrize("step_functions", [False, True])
+def test_judge_is_invoked_only_by_workers_and_has_an_iam_export_status_route(
+    tmp_path_factory: pytest.TempPathFactory, step_functions: bool,
+) -> None:
+    model = "us.anthropic.claude-sonnet-4-6"
+    template = _synth(tmp_path_factory, judge_model_id=model, step_functions=step_functions,
+                      routed_regions=["us-east-1", "us-east-2", "us-west-2"])
+    resources = template["Resources"]
+    policies = [entry["Properties"] for entry in resources.values() if entry["Type"] == "AWS::IAM::Policy"]
+    judge_roles = [json.dumps(policy["Roles"]) for policy in policies
+                   if f"inference-profile/{model}" in json.dumps(policy["PolicyDocument"])]
+    assert len(judge_roles) == (2 if step_functions else 1)
+    assert all("UploadProcessor" in role or "WorkflowSteps" in role for role in judge_roles)
+    validation_resource = next(name for name, entry in resources.items()
+                               if entry["Type"] == "AWS::ApiGateway::Resource"
+                               and entry["Properties"]["PathPart"] == "{validationId}")
+    assert any(entry["Type"] == "AWS::ApiGateway::Method"
+               and entry["Properties"]["ResourceId"] == {"Ref": validation_resource}
+               and entry["Properties"]["HttpMethod"] == "GET"
+               and entry["Properties"]["AuthorizationType"] == "AWS_IAM" for entry in resources.values())
+
+
 def test_global_profile_adds_the_regionless_model_arn_and_a_regional_profile_needs_its_regions(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:

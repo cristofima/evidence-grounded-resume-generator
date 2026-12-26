@@ -21,8 +21,10 @@ from botocore.exceptions import ClientError
 from ..evidence.activity import InputError, MAX_BYTES
 from ..evidence.facts import CandidateFact
 from ..evidence.ledger import Ledger
+from ..models.base import ModelProvider
 from ..models.bedrock import BedrockProvider
 from ..models.deadline import Deadline
+from . import export_checks
 from .jobs import (
     JOB_TTL_SECONDS,
     LEDGER_ID_PATTERN,
@@ -98,6 +100,11 @@ def _caller(event: dict[str, Any]) -> str:
     return hashlib.sha256(str(arn).encode("utf-8")).hexdigest()[:16]
 
 
+def _claim_judge(deadline: Deadline) -> ModelProvider | None:
+    model = os.environ.get("BEDROCK_JUDGE_MODEL_ID")
+    return deadline.wrap(BedrockProvider(model, region=os.environ.get("AWS_REGION", "us-east-1"))) if model else None
+
+
 def _create_job(event: dict[str, Any]) -> dict[str, Any]:
     request = parse_job_request(_request_body(event))
     if request.reviewer and not os.environ.get("BEDROCK_REVIEWER_MODEL_ID"):
@@ -117,8 +124,10 @@ def _create_job(event: dict[str, Any]) -> dict[str, Any]:
         ExpiresIn=PRESIGNED_POST_SECONDS,
     )
     now = datetime.now(timezone.utc)
-    _table().put_item(Item=job_item(
-        job_id, request, now.isoformat(), int(now.timestamp()) + JOB_TTL_SECONDS, _caller(event)))
+    item = job_item(job_id, request, now.isoformat(), int(now.timestamp()) + JOB_TTL_SECONDS, _caller(event))
+    if os.environ.get("BEDROCK_JUDGE_MODEL_ID"):
+        item["judgeRequired"] = True
+    _table().put_item(Item=item)
     return _response(201, {
         "jobId": job_id,
         "status": "WAITING_FOR_UPLOAD",
@@ -132,6 +141,8 @@ def _get_job(event: dict[str, Any]) -> dict[str, Any]:
         return _response(404, {"error": "job_not_found"})
     item = _table().get_item(Key={"jobId": job_id}).get("Item")
     if not item:
+        return _response(404, {"error": "job_not_found"})
+    if item.get("owner", _caller(event)) != _caller(event):
         return _response(404, {"error": "job_not_found"})
     payload: dict[str, Any] = {
         "jobId": job_id,
@@ -158,12 +169,19 @@ def _export_job(event: dict[str, Any]) -> dict[str, Any]:
         return _response(400, {"error": "invalid_request"})
 
     table = _table()
-    item = table.get_item(Key={"jobId": job_id}).get("Item")
-    if not item:
+    owner = _caller(event)
+    item = table.get_item(Key={"jobId": job_id}, ConsistentRead=True).get("Item")
+    if not item or item.get("owner", owner) != owner:
         return _response(404, {"error": "job_not_found"})
     result_key = f"{RESULT_PREFIX}/{job_id}.json"
     if item.get("resultKey") != result_key:
         return _response(409, {"error": "job_not_ready"})
+    if os.environ.get("BEDROCK_JUDGE_MODEL_ID"):
+        if item.get("owner") != owner:
+            return _response(409, {"error": "regenerate_for_export"})
+        return _response(202, export_checks.submit(_s3_client(), item, payload["output"]))
+    if item.get("judgeRequired"):
+        return _response(503, {"error": "judge_unavailable"})
 
     bucket = os.environ["UPLOAD_BUCKET"]
     client = _s3_client()
@@ -171,6 +189,8 @@ def _export_job(event: dict[str, Any]) -> dict[str, Any]:
     if len(result_body) > MAX_RESULT_BYTES:
         return _response(500, {"error": "stored_result_too_large"})
     result = json.loads(result_body)
+    if result.get("judgeModel"):
+        return _response(503, {"error": "judge_unavailable"})
     activity_key = f"uploads/{job_id}/activity.json"
     activity = client.get_object(Bucket=bucket, Key=activity_key)["Body"].read(MAX_BYTES + 1)
     if len(activity) > MAX_BYTES:
@@ -264,6 +284,10 @@ def api_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             return _get_job(event)
         if method == "POST" and resource == "/jobs/{jobId}/export":
             return _export_job(event)
+        if method == "GET" and resource == "/jobs/{jobId}/export/{validationId}":
+            path = event.get("pathParameters") or {}
+            status, result = export_checks.get(_table(), _s3_client(), path, _caller(event))
+            return _response(status, result)
         if method == "GET" and resource == "/ledgers/{ledgerId}/questions":
             return _get_questions(event)
         if method == "POST" and resource == "/ledgers/{ledgerId}/answers":
@@ -320,6 +344,9 @@ def _process_claimed_upload(job_id: str, deadline: Deadline) -> None:
         _set_job_status(job_id, "FAILED", error_code="job_not_found")
         return
     request = request_from_item(item)
+    if item.get("judgeRequired") and not os.environ.get("BEDROCK_JUDGE_MODEL_ID"):
+        _set_job_status(job_id, "FAILED", error_code="judge_unavailable")
+        return
     machine = os.environ.get("WORKFLOW_STATE_MACHINE_ARN")
     if machine and request.strategy == "workflow" and not request.ledger_id:
         # The state machine's last step saves the result and sets the final status; a retried attempt finds the
@@ -348,7 +375,7 @@ def _process_claimed_upload(job_id: str, deadline: Deadline) -> None:
         result = run_job(body, request, deadline.wrap(BedrockProvider(
             os.environ["BEDROCK_MODEL_ID"], region=region,
             extra_fields=json.loads(os.environ.get("BEDROCK_EXTRA_FIELDS", "{}")))), job_id,
-            stored.ledger if stored else None, reviewer)
+            stored.ledger if stored else None, reviewer, _claim_judge(deadline))
     except InputError:
         _set_job_status(job_id, "REJECTED", error_code="invalid_activity")
         return
@@ -438,5 +465,10 @@ def process_upload_handler(event: dict[str, Any], context: Any) -> dict[str, int
         raise ValueError("S3 event must contain a Records list")
     remaining = context.get_remaining_time_in_millis if context else lambda: float("inf")
     for record in records:
-        _process_record(record, Deadline(remaining))  # the budget is the invocation's: later records get what is left
+        deadline = Deadline(remaining)
+        key = unquote_plus(record["s3"]["object"]["key"])
+        if (check := export_checks.REQUEST_KEY.fullmatch(key)) is not None:
+            export_checks.process(_table(), _s3_client(), check[1], check[2], _claim_judge(deadline))
+        else:
+            _process_record(record, deadline)
     return {"processed": len(records)}
