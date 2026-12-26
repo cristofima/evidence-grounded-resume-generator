@@ -13,6 +13,7 @@ from ..evidence.activity import load_activity_paths
 from ..evidence.context import RunContext, build_context
 from ..evidence.facts import CandidateFact
 from ..evidence.triage import Triage
+from ..generation.judge import JUDGE_CODES
 from ..generation.strategies import STRATEGIES, RunResult, review_draft
 from ..models.base import ModelProvider
 from ..models.metering import Meter
@@ -71,7 +72,9 @@ def check_expectations(result: RunResult, scenario: dict[str, Any]) -> list[str]
 
 def evaluate(samples: Path, strategies: list[str], provider_factory: Callable[[], ModelProvider],
              runs: int = 1, today: date | None = None, price: tuple[float, float] = (0.0, 0.0),
-             keep_outputs: bool = False) -> dict[str, Any]:
+             keep_outputs: bool = False,
+             judge_factory: Callable[[], ModelProvider] | None = None) -> dict[str, Any]:
+    """Without `judge_factory` no claim judge runs and each output says its claims were not checked."""
     records: list[dict[str, Any]] = []
     for activity in sorted(samples.glob("*.activity.json")):
         name = activity.name.removesuffix(".activity.json")
@@ -79,12 +82,17 @@ def evaluate(samples: Path, strategies: list[str], provider_factory: Callable[[]
         for strategy in strategies:
             for run in range(runs):
                 ctx = build_scenario_context(activity, scenario, today)
-                result = STRATEGIES[strategy](ctx, provider_factory())
+                provider = provider_factory()
+                judge = judge_factory() if judge_factory else None
+                result = STRATEGIES[strategy](ctx, provider, judge=judge)
                 data = result.to_dict()
                 if not keep_outputs:
                     data.pop("output")
                     data.pop("firstDraft")
-                cost = (result.meter.input_tokens * price[0] + result.meter.output_tokens * price[1]) / 1000
+                metrics = data["metrics"]
+                # the price is the writer's, so the judge's tokens are reported apart and left out of the estimate
+                cost = ((metrics["inputTokens"] - metrics["judgeInputTokens"]) * price[0]
+                        + (metrics["outputTokens"] - metrics["judgeOutputTokens"]) * price[1]) / 1000
                 records.append({"scenario": name, "run": run, "schemaValid": result.schema_valid,
                                 "expectationFailures": check_expectations(result, scenario),
                                 "estimatedCost": round(cost, 6), **data})
@@ -159,6 +167,8 @@ def summarize(records: list[dict[str, Any]], strategies: list[str]) -> dict[str,
                                                          "retries": 0, "durationMs": 0}]
         first_pass = Counter(code for r in generated for code in r["firstPassCodes"])
         final = Counter(v.split(" ")[0].split(":")[0] for r in rows for v in r["violations"])
+        judged = Counter(code for r in rows for w in r["warnings"]
+                         if (code := w.split(" ")[0].split(":")[0]) in JUDGE_CODES)
         summary[strategy] = {
             "runs": len(rows),
             "expectationsMet": sum(not r["expectationFailures"] for r in rows) / len(rows),
@@ -176,6 +186,7 @@ def summarize(records: list[dict[str, Any]], strategies: list[str]) -> dict[str,
                 1 for r in generated if r.get("review") and r["review"]["verdict"] == "pass" and not r["review"]["gateClean"]),
             "firstPassViolations": dict(first_pass),
             "finalViolations": dict(final),
+            "judgeWarnings": dict(judged),
             "refusedInsufficient": sum(r["status"] == "insufficient_evidence" for r in rows),
             "failedRuns": [f"{r['scenario']}#{r['run']}" for r in rows if r["expectationFailures"]],
         }
@@ -215,9 +226,12 @@ def to_markdown(result: dict[str, Any], provider_id: str) -> str:
             ("Reviewer passed a draft the gate failed", "reviewerPassedGateDirty", "{}")]
     for label, key, fmt in rows:
         lines.append(f"| {label} | " + " | ".join(fmt.format(summary[s][key]) for s in summary) + " |")
-    lines += ["", "## First-pass violations caught by the deterministic gate", ""]
+    lines += ["", "## First-pass violations caught by the gate and the claim judge", ""]
     for strategy, data in summary.items():
         lines.append(f"- **{strategy}**: {data['firstPassViolations'] or 'none'}")
+    lines += ["", "## Claim judge warnings on final outputs", ""]
+    for strategy, data in summary.items():
+        lines.append(f"- **{strategy}**: {data['judgeWarnings'] or 'none'}")
     lines += ["", "## Acceptance criteria", ""]
     lines += [f"- [{'x' if ok else ' '}] {name}" for name, ok in acceptance(summary).items()]
     return "\n".join(lines) + "\n"

@@ -19,7 +19,7 @@ def test_repair_loop_recovers_and_the_gate_records_what_it_caught():
     summary = run("hallucinating_once")["summary"]
     assert all(acceptance(summary).values())
     for data in summary.values():
-        assert data["firstPassClean"] < 1 and "unsupported-figure" in data["firstPassViolations"]
+        assert data["firstPassClean"] < 1 and "unknown-evidence-id" in data["firstPassViolations"]
 
 
 def test_persistent_hallucination_fails_acceptance():
@@ -41,6 +41,7 @@ def test_cli_generate_exports_markdown_only_when_ok(tmp_path, capsys):
     assert main(base + ["--behavior", "hallucinating", "--out", str(tmp_path / "bad")]) == 2
     assert not (tmp_path / "bad" / "cv.md").exists()
     assert json.loads((tmp_path / "bad" / "result.json").read_text())["violations"]
+    assert "violation: unsupported-figure" in capsys.readouterr().out
 
 
 def test_post_hoc_review_covers_every_finished_output_of_both_strategies(tmp_path):

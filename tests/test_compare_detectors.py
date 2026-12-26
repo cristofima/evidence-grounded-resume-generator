@@ -70,7 +70,9 @@ def test_gate_wraps_bullets_and_skills_without_artefacts(claim_set):
     rows = {i: check_gate(claims[i], contexts[claims[i]["scenario"]]) for i in ("s01", "s21", "f01")}
     assert not rows["s01"]["flagged"]
     assert not rows["s21"]["flagged"], rows["s21"]["codes"]
-    assert rows["f01"]["codes"] == ["unsupported-figure"]
+    assert not rows["f01"]["flagged"]  # an added figure is the judge's to catch, not the gate's
+    unproven = {**claims["s21"], "quote": "not in the evidence"}
+    assert check_gate(unproven, contexts[unproven["scenario"]])["codes"] == ["unsupported-skill"]
 
 
 def test_grounding_sends_cited_records_and_candidate_statements(claim_set):

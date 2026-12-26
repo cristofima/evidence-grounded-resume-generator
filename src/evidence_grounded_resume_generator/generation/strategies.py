@@ -16,7 +16,8 @@ from ..evidence.themes import Theme, accept_assignments, apply_assignments, carr
 from ..evidence.triage import Triage
 from ..models.base import ModelProvider, ProviderError
 from ..models.metering import Meter
-from ..validation.gate import Report, assemble, prune_unknown_citations, prune_unproven_skills, validate_output
+from ..validation.gate import Report, assemble, prune_unknown_citations, prune_unproven_skills
+from .judge import check_output, omit_flagged_summary
 from .prompts import render_user, system_for
 
 
@@ -61,6 +62,9 @@ class RunResult:
             "metrics": {
                 "invocations": self.meter.invocations, "retries": self.meter.retries,
                 "inputTokens": self.meter.input_tokens, "outputTokens": self.meter.output_tokens,
+                # part of the totals above; the judge may be another model, with another price
+                "judgeInputTokens": sum(c.input_tokens for c in self.meter.calls if c.stage == "judge"),
+                "judgeOutputTokens": sum(c.output_tokens for c in self.meter.calls if c.stage == "judge"),
                 "latencyMsByStage": self.meter.latency_by_stage(), "durationMs": round(self.duration_ms, 1),
             },
         }
@@ -126,11 +130,11 @@ def _theme_notes(analysis: dict[str, Any], bullets: list[dict[str, Any]], ctx: R
     return notes
 
 
-def review_and_gate(meter: Meter, reviewer: ModelProvider, ctx: RunContext,
-                    draft: dict[str, Any]) -> tuple[dict[str, Any], Report, list[str]]:
-    """The reviewer's verdict on a draft next to the gate's report, and the issues a revision must address."""
+def review_and_gate(meter: Meter, reviewer: ModelProvider, ctx: RunContext, draft: dict[str, Any],
+                    judge: ModelProvider | None = None) -> tuple[dict[str, Any], Report, list[str]]:
+    """The reviewer's verdict on a draft next to the gate and judge report, and the issues a revision must address."""
     review = review_draft(meter, reviewer, ctx, draft)
-    report = validate_output(assemble(draft, ctx), ctx)
+    report = check_output(meter, judge, assemble(draft, ctx), ctx)
     issues = [str(i) for i in report.violations] + [i["problem"] for i in review["issues"]]
     return {"verdict": review["verdict"], "issues": review["issues"], "gateClean": report.ok}, report, issues
 
@@ -207,7 +211,8 @@ def assign_themes(meter: Meter, provider: ModelProvider, ctx: RunContext) -> Run
     return replace(ctx, themes=apply_assignments(themes, ctx.clusters, assigned), theme_of=assigned, notes=notes)
 
 
-def _finish(result: RunResult, ctx: RunContext, started: float, generation: dict[str, Any]) -> RunResult:
+def _finish(result: RunResult, ctx: RunContext, started: float, generation: dict[str, Any],
+            judge: ModelProvider | None = None) -> RunResult:
     output = assemble(generation, ctx)
     # Pruning reads the draft's structure, so it runs only on a draft that fits the schema; a malformed one goes
     # straight to the gate, which reports it as a schema violation.
@@ -218,10 +223,10 @@ def _finish(result: RunResult, ctx: RunContext, started: float, generation: dict
         if result.themes:
             notes = _theme_notes(result.themes, output["experience"]["bullets"], ctx)
             output = {**output, "warnings": [*output["warnings"], *notes]}
-    result.output = output
+    result.report = check_output(result.meter, judge, output, ctx)
+    result.output = omit_flagged_summary(output, result.report)
     if ctx.themes is not None:
         result.bullet_themes = ctx.bullet_themes(output)
-    result.report = validate_output(result.output, ctx)
     result.status = "ok" if result.report.ok else "violations"
     result.gaps = list(result.triage.unmet_requirements) if result.triage else []
     result.duration_ms = (time.perf_counter() - started) * 1000
@@ -236,8 +241,8 @@ def _insufficient(result: RunResult, ctx: RunContext, started: float) -> RunResu
     return result
 
 
-def run_single(ctx: RunContext, provider: ModelProvider) -> RunResult:
-    """Architecture A: triage, then one generation call, one deterministic gate, at most one repair call."""
+def run_single(ctx: RunContext, provider: ModelProvider, judge: ModelProvider | None = None) -> RunResult:
+    """Architecture A: triage, one generation call, the gate and the claim judge, at most one repair call."""
     started, result = time.perf_counter(), RunResult("single", "error")
     try:
         ctx = triage_context(result.meter, provider, ctx)
@@ -250,19 +255,20 @@ def run_single(ctx: RunContext, provider: ModelProvider) -> RunResult:
         ctx, result.questions, result.clarified = ask_candidate(result.meter, provider, ctx, payload)
         generation = _call(result.meter, provider, ctx, "single", payload)
         result.first_draft = assemble(generation, ctx)
-        report = validate_output(result.first_draft, ctx)
+        report = check_output(result.meter, judge, result.first_draft, ctx)
         result.first_pass_clean = report.ok
         result.first_pass_codes = sorted(report.codes)
         if not report.ok:
             repair = {**payload, "violations": [str(i) for i in report.violations], "previous": generation}
             generation = _call(result.meter, provider, ctx, "single-repair", repair, prompt_stage="single")
-        return _finish(result, ctx, started, generation)
+        return _finish(result, ctx, started, generation, judge)
     except ProviderError as error:
         result.error, result.duration_ms = str(error), (time.perf_counter() - started) * 1000
         return result
 
 
-def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvider | None = None) -> RunResult:
+def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvider | None = None,
+                 judge: ModelProvider | None = None) -> RunResult:
     """Architecture B: triage, analyst, parallel skills and relevance, writer, reviewer, at most one revision.
 
     A fixed sequence of specialized model calls: a workflow, not autonomous multi-agent delegation. The reviewer may be
@@ -294,7 +300,7 @@ def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvid
             writer_payload["rankings"] = parts["relevance"]
         draft = _call(meter, provider, ctx, "writer", writer_payload)
 
-        review, report, issues = review_and_gate(meter, reviewer or provider, ctx, draft)
+        review, report, issues = review_and_gate(meter, reviewer or provider, ctx, draft, judge)
         result.first_draft = assemble(draft, ctx)
         result.review = review
         result.first_pass_clean = report.ok and review["verdict"] == "pass"
@@ -302,11 +308,11 @@ def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvid
         if not result.first_pass_clean:
             draft = _call(meter, provider, ctx, "writer-revision",
                           {**writer_payload, "revision_issues": issues, "previous": draft}, prompt_stage="writer")
-        return _finish(result, ctx, started, draft)
+        return _finish(result, ctx, started, draft, judge)
     except ProviderError as error:
         result.error, result.duration_ms = str(error), (time.perf_counter() - started) * 1000
         return result
 
 
-STRATEGIES: dict[str, Callable[[RunContext, ModelProvider], RunResult]] = {
+STRATEGIES: dict[str, Callable[..., RunResult]] = {
     "single": run_single, "workflow": run_workflow}

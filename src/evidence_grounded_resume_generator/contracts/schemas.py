@@ -104,7 +104,22 @@ THEMES_SCHEMA = _obj({
     })},
 })
 
+# Claims without a fixed format, as a model reads them; code verifies the quote (`generation.judge`).
+JUDGE_CATEGORIES = ("figure", "leadership", "scope", "experience-length", "cliche", "record-count")
+JUDGE_SCHEMA = _obj({
+    "items": {"type": "array", "items": _obj({
+        "item": {"type": "integer"},
+        "claims": {"type": "array", "items": _obj({
+            "category": {"enum": list(JUDGE_CATEGORIES)},
+            "phrase": {"type": "string"},
+            "quote": {"type": "string"},
+            "supported": {"type": "boolean"},
+        })},
+    })},
+})
+
 STAGE_SCHEMAS = {
+    "judge": JUDGE_SCHEMA,
     "triage": TRIAGE_SCHEMA,
     "themes": THEMES_SCHEMA,
     "clarify": CLARIFY_SCHEMA,

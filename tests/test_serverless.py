@@ -428,7 +428,7 @@ def test_export_route_withholds_markdown_when_edited_content_fails_the_gate(
     )
     saved = json.loads(s3_client.objects[table.item["resultKey"]]["Body"])
     edited = saved["output"]
-    edited["experience"]["bullets"][0]["text"] += " improving results by 40%"
+    edited["experience"]["bullets"][0]["text"] += " described at https://example.invalid"
 
     response = handlers.api_handler(
         {
@@ -443,7 +443,7 @@ def test_export_route_withholds_markdown_when_edited_content_fails_the_gate(
     body = json.loads(response["body"])
     assert response["statusCode"] == 422
     assert body["exportAllowed"] is False
-    assert any("unsupported-figure" in issue for issue in body["violations"])
+    assert any("blocked-identifier" in issue for issue in body["violations"])
     assert "markdown" not in body
 
 

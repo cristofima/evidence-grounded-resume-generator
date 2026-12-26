@@ -17,9 +17,11 @@ from evidence_grounded_resume_generator.evidence.ledger import Ledger, record_ha
 from evidence_grounded_resume_generator.evidence.themes import (Theme, accept_assignments, apply_assignments,
                                                                 carry_over)
 from evidence_grounded_resume_generator.generation import prompts
+from evidence_grounded_resume_generator.generation.judge import check_output
 from evidence_grounded_resume_generator.generation.prompts import triage_prompt_hash
 from evidence_grounded_resume_generator.generation.strategies import run_single, run_workflow
 from evidence_grounded_resume_generator.models.base import ProviderError
+from evidence_grounded_resume_generator.models.metering import Meter
 from evidence_grounded_resume_generator.models.simulated import SimulatedProvider
 from evidence_grounded_resume_generator.validation.gate import validate_output
 
@@ -76,12 +78,16 @@ def test_attribution_and_period_answers_remove_records_before_any_model_call():
     assert {"pr-530", "commit-530a1"} <= ctx.out_of_range_ids
 
 
+def judged_report(output, ctx):
+    return check_output(Meter(), SimulatedProvider(), output, ctx)
+
+
 def test_a_confirmed_figure_is_allowed_only_in_bullets_about_its_initiative():
     ctx = triaged(raw_context(D12))
-    own = validate_output(_output("Automated agent releases, cutting release time from 30 minutes to under 5",
-                                  ["pr-501"]), ctx)
-    other = validate_output(_output("Added evaluation cases for prompt injection, cutting review time by 30 minutes",
-                                    ["pr-540"]), ctx)
+    own = judged_report(_output("Automated agent releases, cutting release time from 30 minutes to under 5",
+                                ["pr-501"]), ctx)
+    other = judged_report(_output("Added evaluation cases for prompt injection, cutting review time by 30 minutes",
+                                  ["pr-540"]), ctx)
     assert "unsupported-figure" not in own.codes
     assert "unsupported-figure" in other.codes
 
@@ -94,7 +100,7 @@ def test_a_confirmed_figure_cannot_reach_the_summary_but_scope_wording_can():
     def summary(text):
         output = _output("unused", ["pr-501"])
         output["experience"]["bullets"] = bullets
-        return validate_output({**output, "professionalSummary": text}, ctx)
+        return judged_report({**output, "professionalSummary": text}, ctx)
 
     assert "unsupported-figure" in summary("Delivers agents and cuts release time to under 5 minutes.").codes
     assert summary("Builds a reference implementation readiness agent and its release pipeline.").ok

@@ -1,7 +1,7 @@
-"""Deterministic final validator: the gate that decides whether generated content may be exported.
+"""Deterministic final validator: the checks that code can make exactly.
 
-Style rules mirror cv-architect's docs/CV-VARIANT-GUIDE.md (no dash connectors, no cliches, lead-verb
-limit, no figure without a source, no leadership verb the evidence does not state).
+Schema, evidence IDs, period, limits, identifiers, literal skill quotes and punctuation. What a text claims (figures,
+leadership, scope, cliches, record counts) has no fixed format and is judged by a model (`generation.judge`).
 """
 
 from __future__ import annotations
@@ -16,26 +16,15 @@ from jsonschema import Draft202012Validator
 from ..contracts.schemas import CV_OUTPUT_SCHEMA
 from ..evidence.context import RunContext
 from ..evidence.triage import QUALITY_RANK
-from .text import figures, first_word
+from .text import first_word
 
 MAX_BULLET_CHARS = 340  # three rendered lines, the most cv-architect allows; the prompt asks for 300 so a repair has room
 MAX_LEAD_VERB_USES = 2
 MIN_QUOTE_CHARS = 3
 
-COUNT_WORDS = r"(?:\d[\d,.]*|one|two|three|four|five|six|seven|eight|nine|ten|dozens?|hundreds?)"
-COUNT_PATTERN = re.compile(
-    rf"\b{COUNT_WORDS}\s+(?:[\w-]+\s+){{0,2}}(?:commits?|pull requests?|prs?|repositories|repos?)\b", re.IGNORECASE)
 HASH_PATTERN = re.compile(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b", re.IGNORECASE)
 URL_PATTERN = re.compile(r"https?://|www\.", re.IGNORECASE)
 DASH_PATTERN = re.compile(r"\s[-\u2013\u2014]{1,2}\s|--|[\u2013\u2014]")
-CLICHES = re.compile(
-    r"\b(results-driven|team player|detail-oriented|hardworking|passionate about|proven track record|"
-    r"dynamic professional|extensive experience|leverag\w*|synerg\w*|self-starter|responsible for|"
-    r"think outside the box)\b", re.IGNORECASE)
-DURATION_PATTERN = re.compile(
-    r"\b(?:\d+\+?|an?|one|two|three|four|five|six|seven|eight|nine|ten|several|many)\s+(?:\w+\s+)?"
-    r"(?:years?|months?)\b|\b(?:years?|months?)\s+of\s+experience\b", re.IGNORECASE)
-LEADERSHIP = frozenset("led lead leading managed manage managing mentored spearheaded directed headed supervised owned".split())
 # The shape of code rather than a vocabulary: a file name, snake_case, camelCase or PascalCase with several words,
 # or text in backticks. Acronyms such as gRPC, mTLS or PostgreSQL do not have that shape.
 CODE_IDENTIFIER = re.compile(
@@ -48,6 +37,7 @@ class Issue:
     code: str
     message: str
     bullet: int | None = None
+    summary: bool = False  # about the professional summary, which can be left out instead of blocking
 
     def __str__(self) -> str:
         where = f" (bullet {self.bullet + 1})" if self.bullet is not None else ""
@@ -107,31 +97,15 @@ def _identifier_issues(text: str, ctx: RunContext, bullet: int | None) -> list[I
     return issues
 
 
-def _text_issues(text: str, haystack: str, ctx: RunContext, bullet: int | None) -> list[Issue]:
-    issues: list[Issue] = []
-    if COUNT_PATTERN.search(text):
-        issues.append(Issue("blocked-count", "mentions a commit, pull request or repository count", bullet))
-    issues += _identifier_issues(text, ctx, bullet)
+def _text_issues(text: str, ctx: RunContext, bullet: int | None) -> list[Issue]:
+    """Checks on the shape of a text. What it claims is judged by a model (`generation.judge`)."""
+    issues = _identifier_issues(text, ctx, bullet)
     code = CODE_IDENTIFIER.search(text)
     if code:
         issues.append(Issue("code-identifier", f"'{code.group(0)}' is a file name or code identifier; describe it in plain words",
                             bullet))
-    lowered = text.lower()
-    allowed = figures(haystack) | figures(" ".join(ctx.user_figures))
-    extra = sorted(figures(text) - allowed)
-    if extra:
-        issues.append(Issue("unsupported-figure", f"figure(s) {', '.join(extra)} not in the cited evidence", bullet))
-    # "platform-managed" and "managed identity" are product wording, not a claim of having managed people
-    claim_text = re.sub(r"-managed\b|\bmanaged\s+identit", " ", lowered)
-    verbs = {w for w in re.findall(r"[a-z]+", claim_text) if w in LEADERSHIP} - set(re.findall(r"[a-z]+", haystack))
-    if verbs:
-        issues.append(Issue("unsupported-leadership", f"claims '{sorted(verbs)[0]}' without evidence", bullet))
-    if DURATION_PATTERN.search(text):
-        issues.append(Issue("blocked-duration", "states a length of experience", bullet))
     if DASH_PATTERN.search(text):
         issues.append(Issue("style-dash", "uses a dash as a clause connector", bullet))
-    if CLICHES.search(text):
-        issues.append(Issue("style-cliche", "contains a banned cliche", bullet))
     return issues
 
 
@@ -142,14 +116,6 @@ def _clusters_of(ids: list[str], ctx: RunContext) -> set[str]:
 
 def _haystack(ids: list[str], ctx: RunContext) -> str:
     return " ".join(" ".join(ctx.evidence[i].haystack() for i in ids if i in ctx.evidence).split())
-
-
-def _claim_haystack(ids: list[str], ctx: RunContext) -> str:
-    """What a claim citing `ids` may rest on: the records plus the candidate's statements about their initiatives.
-
-    A figure the candidate confirmed for one initiative is therefore allowed only in bullets that cite it.
-    """
-    return " ".join([_haystack(ids, ctx), *ctx.statements_for(ids)]).lower()
 
 
 def _contains(haystack: str, needle: str) -> bool:
@@ -219,7 +185,7 @@ def _skill_issues(group: dict[str, Any], position: int, everything: str, ctx: Ru
     where = f"skill group {position}"
     texts = [("category", group["category"])] + [(f"item {n}", i["name"]) for n, i in enumerate(group["items"], 1)]
     for label, text in texts:
-        violations += [Issue(i.code, f"{where}, {label}: {i.message}") for i in _text_issues(text, everything, ctx, None)]
+        violations += [Issue(i.code, f"{where}, {label}: {i.message}") for i in _text_issues(text, ctx, None)]
     cited = _haystack(group["evidenceIds"], ctx)
     vacancy = " ".join((ctx.vacancy or "").lower().split())
     for item in group["items"]:
@@ -261,8 +227,7 @@ def validate_output(output: dict[str, Any], ctx: RunContext) -> Report:
             report.violations.append(Issue(
                 "bullet-too-long", f"{len(bullet['text'])} characters, limit {MAX_BULLET_CHARS}; rewrite it in at most "
                 f"{MAX_BULLET_CHARS - 40} by dropping the least important clause and keeping the result", index))
-        haystack = _claim_haystack(ids, ctx)
-        report.violations += _text_issues(bullet["text"], haystack, ctx, index)
+        report.violations += _text_issues(bullet["text"], ctx, index)
         if bullet["confidence"] == "high" and cited and best < QUALITY_RANK["high"]:
             report.warnings.append(Issue("overconfident", "high confidence on medium evidence", index))
 
@@ -293,10 +258,7 @@ def validate_output(output: dict[str, Any], ctx: RunContext) -> Report:
     if summary:
         if len(ctx.clusters) < 2:
             report.violations.append(Issue("summary-without-evidence", "summary needs at least two evidence groups"))
-        # A summary may rest on any record and on scope statements; a confirmed figure belongs to its own group's
-        # bullets only (constraints rule 15), so figure statements do not count here.
-        summary_haystack = " ".join([everything, *ctx.scope_statements()]).lower()
-        report.violations += _text_issues(summary, summary_haystack, ctx, None)
+        report.violations += _text_issues(summary, ctx, None)
 
     for position, group in enumerate(output["skills"], start=1):
         report.violations += _id_issues(group["evidenceIds"], ctx, None)

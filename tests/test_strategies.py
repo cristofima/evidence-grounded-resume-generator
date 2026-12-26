@@ -42,16 +42,17 @@ def test_both_architectures_share_one_triage_step(d1_raw):
 
 @pytest.mark.parametrize("run", STRATEGIES)
 def test_one_repair_fixes_a_hallucinating_first_pass(d1_raw, run):
-    result = run(d1_raw, SimulatedProvider("hallucinating_once"))
+    result = run(d1_raw, SimulatedProvider("hallucinating_once"), judge=SimulatedProvider())
     assert result.status == "ok" and not result.first_pass_clean
     assert {"unsupported-figure", "blocked-count", "unknown-evidence-id"} <= set(result.first_pass_codes)
 
 
 @pytest.mark.parametrize("run", STRATEGIES)
 def test_persistent_hallucination_is_never_exportable(d1_raw, run):
-    result = run(d1_raw, SimulatedProvider("hallucinating"))
+    result = run(d1_raw, SimulatedProvider("hallucinating"), judge=SimulatedProvider())
     assert result.status == "violations" and result.report.violations
-    assert result.meter.invocations <= 7
+    assert {"unsupported-figure", "blocked-count"} <= result.report.codes
+    assert len([c for c in result.meter.calls if c.stage != "judge"]) <= 7
 
 
 class StageRecorder(SimulatedProvider):

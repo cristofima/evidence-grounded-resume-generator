@@ -13,7 +13,7 @@ from typing import Any
 from ..generation.prompts import PROMPT_VERSION
 
 COMPARABLE_KEYS = ("modelId", "region", "structured", "effort", "extraFields", "promptVersion", "gitCommit",
-                   "gitDirty", "pricing")
+                   "gitDirty", "pricing", "judgeModel")
 CODE_DIR = Path(__file__).resolve().parent
 
 
