@@ -115,6 +115,23 @@ v22 reports contained 57 scope warnings and 45 cliche warnings; these have not b
 The v21 control made 512 calls (1,323,577 input and 265,972 output tokens). V22 made 940 calls (2,004,267 input and
 295,863 output tokens), including 654,804 judge input and 28,028 judge output tokens. No dated USD rate was verified.
 
+### Unspecified plurality (v23)
+
+The shared judge prompt now distinguishes unspecified plurality from a quantity asserted by the resume text. Evidence
+that gives an exact count does not turn a phrase like "multiple recovery paths" into a numeric claim. Assertions such
+as "three recovery paths" or "halved the recovery time" still need evidence for the stated amount.
+
+Sonnet 4.6 (`us-east-1`, prompt hash `6565b3859da3`) did not block the original d10 bullet in any of five repeats.
+It blocked all 10 attempts with unsupported amounts in the regression set and did not flag the other two controls.
+The exact d10 bullet still drew a style warning in every repeat, so the focused set failed its unchanged zero-flags
+threshold. The separate approved holdout and collision suite both passed under v23 with their original limits.
+The holdout rerun is a regression check, not a new blind evaluation.
+
+In the d10-only end-to-end run (gpt-oss-120b writer, low reasoning, prompt mode, Sonnet 4.6 judge, five repeats per
+architecture), all 10 runs ended `ok` and the deterministic replay found no final violations. Single met the scenario
+expectations in 5/5 runs and workflow in 4/5; its remaining miss produced one bullet instead of the required two.
+No figure finding was recorded. The full 14-scenario matrix and the saved-warning adjudication remain open for v23.
+
 ## Reproduce
 
 ```powershell
@@ -137,3 +154,10 @@ uv run python scripts\validate_judge.py --figure-claims samples\claims\collision
 A detection must match the expected category. The report counts warning and blocking runs separately, and an evaluation
 with failed calls or a missed threshold exits nonzero after saving its results. `scripts/revalidate.py` replays only the
 deterministic gate; it does not repeat or adjudicate the judge's semantic findings.
+
+To reproduce the focused d10 check, including the strict warnings threshold:
+
+```powershell
+uv run python scripts\validate_judge.py --cases samples\claims\judge-d10-regression.json `
+    --profile resume-evidence --model-id us.anthropic.claude-sonnet-4-6 --runs 5
+```
