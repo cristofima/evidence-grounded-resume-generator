@@ -13,7 +13,8 @@ from evidence_grounded_resume_generator.models.base import ModelResponse, Provid
 from evidence_grounded_resume_generator.models.metering import Meter
 from evidence_grounded_resume_generator.models.simulated import SimulatedProvider
 from evidence_grounded_resume_generator.validation.gate import assemble
-from scripts.validate_judge import load_cases, verdict
+from scripts import validate_judge
+from scripts.validate_judge import load_cases, load_figure_claims, run_judge, verdict
 
 EVIDENCE = "Adds 26 conversation cases; rows_total: **14 of 60** results."
 
@@ -117,7 +118,39 @@ def test_the_held_out_cases_repeat_no_development_text():
 
 def test_a_miss_in_any_run_counts_and_failed_runs_never_pass():
     limits = {"missedFigureOrLeadership": 0, "missedOther": 1, "falsePositiveShare": 0.1}
-    row = {"expected": "figure", "completedRuns": 5, "flaggedRuns": 4, "errors": 0}
+    row = {"expected": "figure", "completedRuns": 5, "matchedRuns": 4, "errors": 0}
     assert verdict([row], limits)["missedFigureOrLeadership"] == 1
-    assert not verdict([{**row, "flaggedRuns": 0, "completedRuns": 0, "errors": 5}], limits)["passed"]
-    assert verdict([{**row, "flaggedRuns": 5}], limits)["passed"]
+    assert not verdict([{**row, "matchedRuns": 0, "completedRuns": 0, "errors": 5}], limits)["passed"]
+    assert verdict([{**row, "matchedRuns": 5}], limits)["passed"]
+
+
+def test_collision_fixture_uses_the_cited_scenario_evidence():
+    path = SAMPLES / "claims" / "collision-claims.json"
+    cases = {c["id"]: c for c in load_figure_claims(path, SAMPLES)["cases"]}
+    assert sum(c["expected"] == "figure" for c in cases.values()) == 8
+    assert sum(c["expected"] is None for c in cases.values()) == 4
+    assert "3.11" in cases["n04"]["evidence"] == cases["v01"]["evidence"]
+    assert "3.11" not in cases["n01"]["evidence"]
+
+
+@pytest.mark.parametrize("category, blocked, warned, matched", [
+    ("figure", 1, 0, 1), ("leadership", 1, 0, 0), ("scope", 0, 1, 0),
+])
+def test_runner_distinguishes_expected_category_from_severity(category, blocked, warned, matched):
+    cases = [{"id": "n01", "expected": "figure", "text": "claim", "evidence": "record"}]
+    reply = Replying([{"item": 1, "claims": [claim(category)]}])
+    row, = run_judge(cases, reply, 1, Meter())
+    assert (row["blockedRuns"], row["warnedRuns"], row["matchedRuns"]) == (blocked, warned, matched)
+
+
+def test_cli_saves_failed_verdict_and_exits_nonzero(monkeypatch, tmp_path):
+    path = tmp_path / "cases.json"
+    path.write_text(json.dumps({"cases": [{"id": "n01", "expected": "figure", "text": "claim", "evidence": "record"}],
+                                "limits": {"missedFigureOrLeadership": 0, "missedOther": 0, "falsePositiveShare": 0}}),
+                    encoding="utf-8")
+    monkeypatch.setattr(validate_judge, "bedrock_clients", lambda *_: (None, None))
+    monkeypatch.setattr(validate_judge, "BedrockProvider", lambda *_, **__: Replying([{"item": 1, "claims": []}]))
+    assert validate_judge.main(["--cases", str(path), "--out", str(tmp_path), "--runs", "1"]) == 1
+    saved, = tmp_path.glob("judge-*.json")
+    run = json.loads(saved.read_text(encoding="utf-8"))["run"]
+    assert run["complete"] and not run["verdict"]["passed"]
