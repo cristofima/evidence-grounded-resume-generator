@@ -14,11 +14,12 @@ from ..evidence.context import MAX_TRIAGE_BATCHES, RunContext, build_context, bu
 from ..evidence.facts import CandidateFact
 from ..evidence.ledger import Ledger, triage_key
 from ..evidence.triage import Triage
+from ..generation.judge import check_output
 from ..generation.prompts import triage_prompt_hash
 from ..generation.strategies import STRATEGIES, RunResult, run_workflow
 from ..models.base import ModelProvider
+from ..models.metering import Meter
 from ..markdown import to_markdown
-from ..validation.gate import validate_output
 
 MAX_FOCUS_CHARS = 2000
 LEDGER_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
@@ -183,7 +184,7 @@ def validate_edited_output(
         **(experience if isinstance(experience, dict) else {}),
         **context.experience,
     }
-    report = validate_output(reviewed, context)
+    report = check_output(Meter(), None, reviewed, context)  # no judge here yet: the report says so
     result: dict[str, Any] = {
         "exportAllowed": report.ok,
         "violations": [str(issue) for issue in report.violations],
