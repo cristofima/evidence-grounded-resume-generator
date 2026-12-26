@@ -8,7 +8,7 @@ from functools import lru_cache
 from importlib import resources
 from typing import Any
 
-PROMPT_VERSION = "2026-12-v24"
+PROMPT_VERSION = "2026-12-v25"
 
 # Stages that prepare the evidence and write no resume text get the data rules only, so a change to the writing
 # rules leaves their prompts, and the cached triage keyed on them, untouched.
