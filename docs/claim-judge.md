@@ -60,14 +60,49 @@ about $1.5 for that run of 84 records, at an assumed $3.30 and $16.50 per millio
 Offline replay on the feature branch found no deterministic violations in the 75 accepted outputs. Their first drafts
 had six deterministic violations. This replay does not validate the judge's semantic findings.
 
+The old matrix retained four blocking phrases from three omitted summaries, but not the full final summaries. None
+of the three phrases tagged as figures ("faster releases", "replaced custom components", and "adding observability and
+idempotency safeguards") states a quantity. "Managed scheduling" describes the use of a managed scheduler, not
+leadership; the cited PR records the migration to EventBridge Scheduler. These are category errors in the saved
+findings, not evidence that the full omitted summaries were grounded.
+
+The saved scope warnings also include both kinds of error. In d1, `pr-180` describes CloudWatch dashboards and
+alarms but does not establish production use, so the warning on "in production" is supported. The warning on
+"serves retrieval-augmented answers" is a false positive: `pr-171` says exactly that. In d12, the warnings on
+"no live users yet" identify a phrase absent from both flagged bullets and present in the candidate's scope
+statement. These examples are an adjudicated subset, not an error rate for the old matrix.
+
+### Fixed holdout (2026-12-26, us-east-1)
+
+The maintainer reviewed the labels and limits in `samples/claims/judge-holdout-pr56.json` before the first run.
+Both judges used the same prompt (`a5b12fed741c`), 24 synthetic cases, five repeats and batches of six. A case counts
+as missed if any repeat lacks the expected category. Any warning or block counts against a control.
+
+| Judge | Figure or leadership misses | Other misses | Controls flagged | Verdict |
+|---|---:|---:|---:|---|
+| Claude Sonnet 4.6 (US profile) | 0 | 1 | 0 of 12 | Pass |
+| gpt-oss-120b (medium reasoning) | 1 | 1 | 1 of 12 | Fail |
+
+Both judges blocked the unsupported repository count in every repeat, but Sonnet assigned the expected category
+in only one repeat and gpt-oss in four. GPT-OSS never flagged the amount claimed as halved and warned twice on a
+supported statement about support staff. There were no provider errors. Sonnet used 29,100 input and 3,740 output
+tokens; gpt-oss used 23,440 input and 24,831 output tokens. Each made 20 calls. No verified USD cost was recorded.
+
+The separate collision regression run from the versioned fixture blocked all 40 defect attempts in the expected
+category and neither blocked nor warned on the 20 controls. It made 10 Sonnet calls with no provider errors, using
+13,905 input and 1,601 output tokens. Neither set measures how often resume drafts contain unsupported claims.
+
 ## Reproduce
 
 ```powershell
-uv run python scripts\validate_judge.py --cases samples\claims\judge-holdout-writer.json `
+uv run python scripts\validate_judge.py --cases samples\claims\judge-holdout-pr56.json `
     --profile resume-evidence --model-id us.anthropic.claude-sonnet-4-6 --runs 5
+uv run python scripts\validate_judge.py --cases samples\claims\judge-holdout-pr56.json `
+    --profile resume-evidence --model-id openai.gpt-oss-120b-1:0 --reasoning-effort medium --runs 5
 ```
 
-`samples/claims/judge-dev.json` was used to adjust the prompt; `judge-holdout.json` is the 40-case set.
+`samples/claims/judge-dev.json` was used to adjust the prompt; `judge-holdout.json` is the original 40-case set and
+`judge-holdout-writer.json` is the original writer-style set.
 
 To run the number-collision regression cases from their cited synthetic records:
 
