@@ -6,11 +6,15 @@ from botocore.credentials import Credentials
 from scripts.dev_server import LEDGER_PATH, _get_route, _signed_request, _validate_api_url
 
 
-def test_only_the_job_status_and_ledger_question_reads_are_proxied() -> None:
+def test_only_job_status_export_status_and_ledger_question_reads_are_proxied() -> None:
     job_id = "a" * 32
+    validation_id = "b" * 64
     assert _get_route(f"/api/jobs/{job_id}") == f"/jobs/{job_id}"
+    assert _get_route(f"/api/jobs/{job_id}/export/{validation_id}") == f"/jobs/{job_id}/export/{validation_id}"
     assert _get_route("/api/ledgers/candidate-1/questions") == "/ledgers/candidate-1/questions"
-    for path in (f"/api/jobs/{job_id}/export", "/api/ledgers/candidate-1/answers", "/api/ledgers/Candidate/questions",
+    for path in (f"/api/jobs/{job_id}/export", f"/api/jobs/{job_id}/export/{validation_id}/extra",
+                 f"/api/jobs/{job_id}/export/{validation_id[:-1]}",
+                 "/api/ledgers/candidate-1/answers", "/api/ledgers/Candidate/questions",
                  "/api/ledgers/../questions", "/api/ledgers/candidate-1/questions/extra", "/api/ledgers/-x/questions",
                  "/api/ledgers/" + "a" * 65 + "/questions", "/api/jobs", "/api/other"):
         assert _get_route(path) is None

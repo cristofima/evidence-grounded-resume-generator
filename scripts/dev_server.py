@@ -19,6 +19,7 @@ FRONTEND_DIR = Path(__file__).resolve().parents[1] / "frontend"
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_ANSWERS_BYTES = 32 * 1024
 JOB_ID_PATH = re.compile(r"^/api/jobs/([0-9a-f]{32})(/export)?$")
+EXPORT_STATUS_PATH = re.compile(r"^/api/jobs/([0-9a-f]{32})/export/([0-9a-f]{64})$")
 LEDGER_PATH = re.compile(r"^/api/ledgers/([a-z0-9][a-z0-9-]{0,63})/(questions|answers)$")
 
 
@@ -27,6 +28,9 @@ def _get_route(path: str) -> str | None:
     job = JOB_ID_PATH.fullmatch(path)
     if job and not job.group(2):
         return f"/jobs/{job.group(1)}"
+    export = EXPORT_STATUS_PATH.fullmatch(path)
+    if export:
+        return f"/jobs/{export.group(1)}/export/{export.group(2)}"
     ledger = LEDGER_PATH.fullmatch(path)
     if ledger and ledger.group(2) == "questions":
         return f"/ledgers/{ledger.group(1)}/questions"

@@ -21,6 +21,8 @@ const endInput = form.elements.end;
 let activeJobId = null;
 let currentOutput = null;
 let gateReport = { violations: [], warnings: [], exportAllowed: false };
+let exportAttempt = 0;
+let judgeEnabled = false;
 let evidenceById = new Map();
 let allEvidenceIds = [];
 
@@ -287,7 +289,7 @@ function renderReview() {
   if (typeof output.professionalSummary !== "undefined") renderSummary(reviewContent);
   renderSkills(reviewContent);
   renderBullets(reviewContent);
-  addFindingSection(reviewContent, "Gate violations in the generated draft", gateReport.violations);
+  addFindingSection(reviewContent, "Validation findings", gateReport.violations);
   const findings = [...new Set([...(output.warnings || []), ...gateReport.warnings])];
   addFindingSection(reviewContent, "Review notes", findings, true);
 
@@ -297,13 +299,15 @@ function renderReview() {
     "span",
     "",
     gateReport.exportAllowed
-      ? "The original draft passed the deterministic gate. Validate again after any edits before downloading."
+      ? "This draft passed validation. Validate the current text before downloading."
       : "This draft is not exportable yet. Edit or remove unsupported statements, then ask the server to validate it again.",
   ));
   reviewContent.append(gate);
 
   const exportRow = node("div", "export-row");
-  exportRow.append(node("p", "export-note", "Every edit is checked again on the server against the original activity file. Evidence IDs, repository names and URLs are not included in the Markdown."));
+  exportRow.append(node("p", "export-note", judgeEnabled
+    ? "The server checks this exact draft against its original evidence. If it blocks a claim, correct or remove it before trying again."
+    : "This deployment has no claim judge. Export checks only the deterministic rules."));
   const exportButton = node("button", "button button-primary", "Validate edits for export");
   exportButton.type = "button";
   exportButton.addEventListener("click", exportMarkdown);
@@ -313,6 +317,7 @@ function renderReview() {
 
 function renderResult(result, jobId) {
   activeJobId = jobId;
+  judgeEnabled = Boolean(result.judgeModel);
   evidenceById = new Map((result.evidence || []).map((record) => [record.id, record]));
   allEvidenceIds = [...evidenceById.keys()];
   jobStatus.textContent = result.status || "Ready";
@@ -380,6 +385,7 @@ async function submitJob(event) {
   }
 
   submitButton.disabled = true;
+  exportAttempt += 1;
   reviewSection.hidden = true;
   questionsSection.hidden = true; // an answer saved while the job runs would make the job's own save of the ledger lose the race
   currentOutput = null;
@@ -421,16 +427,42 @@ async function submitJob(event) {
   }
 }
 
+async function waitForExport(path, validationId, stillCurrent) {
+  if (!/^[a-f0-9]{64}$/.test(validationId)) throw new Error("Invalid export validation ID.");
+  const deadline = Date.now() + 20 * 60 * 1000;
+  while (stillCurrent() && Date.now() < deadline) {
+    const result = await api(`${path}/${validationId}`);
+    if (result.status !== "PENDING") return result;
+    await new Promise((resolve) => window.setTimeout(resolve, 2500));
+  }
+  if (stillCurrent()) throw new Error("time_limit");
+  return null;
+}
+
 async function exportMarkdown() {
   const button = reviewContent.querySelector(".export-row button");
   if (!activeJobId || !currentOutput || !button) return;
+  const draft = JSON.stringify(currentOutput);
+  const attempt = ++exportAttempt;
+  const jobId = activeJobId;
+  const path = `/api/jobs/${encodeURIComponent(jobId)}/export`;
+  const stillCurrent = () => attempt === exportAttempt && JSON.stringify(currentOutput) === draft;
   button.disabled = true;
+  invalidateDownload();
   hideStatus();
   try {
-    const result = await api(`/api/jobs/${encodeURIComponent(activeJobId)}/export`, {
+    let result = await api(path, {
       method: "POST",
-      body: JSON.stringify({ output: currentOutput }),
+      body: `{"output":${draft}}`,
     }, true);
+    if (!stillCurrent()) return;
+    if (result.validationId) {
+      judgeEnabled = true;
+      setStatus("Checking this draft against its evidence. You can continue editing while it runs.");
+      result = await waitForExport(path, result.validationId, stillCurrent);
+    }
+    if (!result || !stillCurrent()) return;
+    if (result.status === "FAILED") throw new Error(result.error);
     gateReport = {
       violations: result.violations || [],
       warnings: result.warnings || [],
@@ -438,30 +470,38 @@ async function exportMarkdown() {
     };
     renderReview();
     if (!result.exportAllowed || typeof result.markdown !== "string") {
-      setStatus("Export blocked. Review the gate findings and update the draft before trying again.", "error");
+      setStatus("Export blocked. Correct or remove the flagged text, then validate again.", "error");
       return;
     }
     const blob = new Blob([result.markdown], { type: "text/markdown;charset=utf-8" });
     const link = node("a", "button button-secondary", "Download Markdown");
     link.id = "markdown-download";
     link.href = URL.createObjectURL(blob);
-    link.download = `resume-evidence-${activeJobId.slice(0, 8)}.md`;
+    link.download = `resume-evidence-${jobId.slice(0, 8)}.md`;
     link.addEventListener("click", () => {
       const url = link.href;
       window.setTimeout(() => URL.revokeObjectURL(url), 60000);
     }, { once: true });
     reviewContent.querySelector(".export-row").append(link);
-    setStatus("The server-side evidence gate passed. Use the download button to save the Markdown.", "success");
+    setStatus("This revision passed validation. Use the download button to save the Markdown.", "success");
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : "The draft could not be validated.", "error");
+    if (stillCurrent()) setStatus(friendlyError(error), "error");
   } finally {
-    const currentButton = reviewContent.querySelector(".export-row button");
-    if (currentButton) currentButton.disabled = false;
+    if (attempt === exportAttempt) {
+      const currentButton = reviewContent.querySelector(".export-row button");
+      if (currentButton) currentButton.disabled = false;
+      if (!stillCurrent()) setStatus("The draft changed. Validate the current revision before downloading.");
+    }
   }
 }
 
 const DEFAULT_LEDGER = "default"; // one saved history per signed-in user; the user never names it
 const FRIENDLY_ERRORS = {
+  judge_failed: "The claim judge did not finish. Nothing was exported. Generate a new draft before trying again.",
+  judge_unavailable: "The claim judge is unavailable. Nothing was exported.",
+  regenerate_for_export: "The original evidence could not be verified. Generate a new draft before exporting.",
+  time_limit: "Validation ran out of time. Nothing was exported. Try a new draft with a shorter period.",
+  validation_not_found: "The validation is no longer available. Generate a new draft before exporting.",
   ledger_conflict: "Your saved answers changed while you were answering, for example because a job just finished. Reload the page and answer again.",
   ledger_store_error: "Your saved answers could not be read or saved. Try again in a moment.",
   invalid_ledger: "Your saved history is damaged and cannot be used.",
