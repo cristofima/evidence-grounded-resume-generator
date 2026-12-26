@@ -117,6 +117,10 @@ What the app does after the export:
    allowed; a summary that stays unsupported is left out.
 5. **Export** `cv.md` only when the status is `ok`.
 
+For the browser equivalent, see [Verify the journey](deployment.md#verify-the-journey). In a judge-enabled deployment,
+validate edits after inspecting the evidence and applying any saved candidate answers with a new generation. If the
+judge blocks an edited summary, correct or remove it before exporting. The original draft does not authorize later edits.
+
 Exit code: 0 `ok`, 2 violations or error, 3 insufficient evidence (refused with no generation call).
 
 For a real run, use a Bedrock provider and keep the settings you will compare later:

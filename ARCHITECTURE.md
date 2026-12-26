@@ -7,8 +7,8 @@ each step works internally; the module docstrings, the [README](README.md) and [
 
 A model writes skills, a summary and experience bullets from a person's own commits and pull requests. The deterministic
 gate checks schemas, limits, the confirmed period, IDs, identifiers and literal skill quotes. In the CLI and evaluation
-matrix, the [claim judge](docs/claim-judge.md) can also block unsupported figures and other specified claims, but cannot
-override the gate. Serverless does not run the claim judge and marks results and exports `not-judged`.
+matrix and judge-enabled AWS stack, the [claim judge](docs/claim-judge.md) can also block unsupported figures and other
+specified claims, but cannot override the gate. A stack without the judge marks its legacy path `not-judged`.
 
 ## Pipeline
 
@@ -60,9 +60,11 @@ The same package runs behind an IAM-authorized API. The review UI never receives
 The API Lambda reads and writes job state and the ledger in DynamoDB and signs the presigned S3 URLs; the processor reads the
 upload, writes the result and keeps the ledger. Objects and items expire after seven days.
 
-The API Lambda has no Bedrock access. Only the processor calls Bedrock, and a call never starts with less than 200 seconds of
-the Lambda budget left. Every resource expires or is removed by `cdk destroy`. See the [threat model](docs/threat-model.md) for
-the trust boundaries.
+The API Lambda has no Bedrock access. The processor and optional workflow-step Lambda call Bedrock, and no call starts
+with less than 200 seconds of the Lambda budget left. A judge-enabled export stores the candidate's edited revision
+under `export-checks/` and lets the processor validate it asynchronously. The API exposes the result only to the job
+owner. Every resource expires or is removed by `cdk destroy`. See the [threat model](docs/threat-model.md) for the
+trust boundaries.
 
 ## Design decisions worth knowing
 

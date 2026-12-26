@@ -14,7 +14,7 @@ Issues #53 and #55 remain open. The measurements below retain the earlier versio
 
 ## What it does
 
-- It checks schema-valid first drafts and final outputs in CLI generation and evaluation: each bullet, skill group,
+- It checks schema-valid first drafts and final outputs in CLI and judge-enabled AWS generation and in evaluation: each bullet, skill group,
   and the summary. It uses cited records and applicable confirmed facts, capped at 60,000 evidence characters per
   item. The summary uses the bullets' citations and cannot borrow a figure confirmed for just one evidence group.
 - The model judges whether evidence supports a figure, leadership claim, or statement of scope. Code checks that the
@@ -28,7 +28,10 @@ Issues #53 and #55 remain open. The measurements below retain the earlier versio
 - If its call fails, the run ends as `error` and nothing is exported
 - The default model is Claude Sonnet 4.6 (`--judge-model-id` changes it), so `generate` and `evaluate` on Bedrock call
   it even when another model writes
-- The serverless path has no judge yet; its results and exports carry a `not-judged` warning
+- AWS deployments with `bedrockJudgeModelId` apply the same judge to `single`, in-process `workflow`, and ledger-free
+  Step Functions jobs. The export worker also checks browser edits against the original job snapshot. A candidate-edited
+  summary with a blocking finding must be corrected or removed; only generated summaries may be omitted automatically.
+  Legacy gate-only jobs carry `not-judged`. The CLI measurements below do not measure the web path.
 
 ## Historical measurements (2026-12-24 to 26, us-east-1)
 
