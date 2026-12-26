@@ -140,9 +140,18 @@ minimum (one in d10 and five in d14). Each architecture had 65 `ok` runs and fiv
 output was blocked by the judge, and deterministic replay found no violations in the 130 accepted outputs.
 
 First-pass clean rates were 89% for single and 71% for workflow. Two workflow first drafts had figure findings;
-the saved results retain their codes but not the individual findings. The final outputs had 51 scope and 29 style
-warnings, not covered by the v22 adjudication. V23 used 937 calls, 2,003,957 input tokens and 294,070 output tokens,
-including 667,940 judge input and 26,055 judge output tokens. No dated USD rate was verified.
+the saved results retain their codes but not the individual findings. A manual review of all 80 final warnings
+(51 scope, 29 style) found 35 defensible and 45 grounded or misclassified. This audit does not measure missed claims.
+The six short outputs already had too few themes before writing: d10 grouped the response rules with the automated
+checks; d14 merged payment timeouts and tax-provider recovery and left out checkout test stabilization. No minimum
+was lowered to compensate.
+
+V23 used 937 calls, 2,003,957 input tokens and 294,070 output tokens, including 667,940 judge input and 26,055 judge
+output tokens. Estimated token cost: **USD 3.00** (USD 2.63 judge, USD 0.36 writer and workflow reviewer, before rounding).
+Rates checked on 2026-12-26: [AWS Price List, US East (N. Virginia)](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/us-east-1/index.json)
+lists gpt-oss-120b at USD 0.15 input and USD 0.60 output per million tokens; [Amazon Bedrock pricing](https://aws.amazon.com/bedrock/pricing/)
+lists Claude Sonnet 4.6 US cross-Region inference at USD 3.30 input and USD 16.50 output per million tokens. This is
+an estimate from reported token usage and public rates, not an AWS bill.
 
 ## Reproduce
 
