@@ -107,12 +107,14 @@ def test_first_draft_is_kept_with_outputs_and_replayed_by_the_review():
     from evidence_grounded_resume_generator.evidence.triage import Triage
     from evidence_grounded_resume_generator.validation.gate import validate_output
     plain = evaluate(SAMPLES, ["single"], lambda: SimulatedProvider("hallucinating_once"), 1, TODAY)
-    assert "firstDraft" not in plain["records"][0]
+    assert all("firstDraft" not in r and "firstPassViolations" not in r for r in plain["records"])
     result = evaluate(SAMPLES, ["single", "workflow"], lambda: SimulatedProvider("hallucinating_once"), 1, TODAY,
                       keep_outputs=True)
     repaired = [r for r in result["records"] if r["status"] == "ok" and r["firstPassCodes"]]
     assert {r["strategy"] for r in repaired} == {"single", "workflow"}
     assert all(r["firstDraft"] and r["firstDraft"] != r["output"] for r in repaired)
+    assert all({detail.split()[0].rstrip(":") for detail in r["firstPassViolations"]} == set(r["firstPassCodes"])
+               for r in repaired)
     record = repaired[0]
     ctx = build_scenario_context(SAMPLES / f"{record['scenario']}.activity.json",
                                  load_scenario(SAMPLES / f"{record['scenario']}.scenario.json"), TODAY)

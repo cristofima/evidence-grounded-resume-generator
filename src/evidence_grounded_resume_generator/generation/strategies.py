@@ -30,6 +30,7 @@ class RunResult:
     meter: Meter = field(default_factory=Meter)
     first_pass_clean: bool = False
     first_pass_codes: list[str] = field(default_factory=list)
+    first_pass_violations: list[str] = field(default_factory=list)
     review: dict[str, Any] | None = None  # reviewer verdict on the first draft, workflow only
     themes: dict[str, Any] | None = None  # the analyst's thesis, themes and uncovered stages, workflow only
     pruned: list[str] = field(default_factory=list)  # what code removed from the final output (made-up IDs, unproven skills)
@@ -258,6 +259,7 @@ def run_single(ctx: RunContext, provider: ModelProvider, judge: ModelProvider | 
         report = check_output(result.meter, judge, result.first_draft, ctx)
         result.first_pass_clean = report.ok
         result.first_pass_codes = sorted(report.codes)
+        result.first_pass_violations = [str(i) for i in report.violations]
         if not report.ok:
             repair = {**payload, "violations": [str(i) for i in report.violations], "previous": generation}
             generation = _call(result.meter, provider, ctx, "single-repair", repair, prompt_stage="single")
@@ -305,6 +307,7 @@ def run_workflow(ctx: RunContext, provider: ModelProvider, reviewer: ModelProvid
         result.review = review
         result.first_pass_clean = report.ok and review["verdict"] == "pass"
         result.first_pass_codes = sorted(report.codes)
+        result.first_pass_violations = [str(i) for i in report.violations]
         if not result.first_pass_clean:
             draft = _call(meter, provider, ctx, "writer-revision",
                           {**writer_payload, "revision_issues": issues, "previous": draft}, prompt_stage="writer")

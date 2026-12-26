@@ -89,6 +89,8 @@ def evaluate(samples: Path, strategies: list[str], provider_factory: Callable[[]
                 if not keep_outputs:
                     data.pop("output")
                     data.pop("firstDraft")
+                else:
+                    data["firstPassViolations"] = result.first_pass_violations
                 metrics = data["metrics"]
                 # the price is the writer's, so the judge's tokens are reported apart and left out of the estimate
                 cost = ((metrics["inputTokens"] - metrics["judgeInputTokens"]) * price[0]
