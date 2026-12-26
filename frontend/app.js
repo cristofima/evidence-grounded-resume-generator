@@ -79,8 +79,8 @@ function addField(parent, labelText, value, options = {}) {
   if (options.maxLength) input.maxLength = options.maxLength;
   input.setAttribute("aria-label", labelText);
   input.addEventListener("input", () => {
-    invalidateDownload();
     options.update(input.value);
+    invalidateExport();
   });
   parent.append(input);
   return input;
@@ -91,6 +91,20 @@ function invalidateDownload() {
   if (!link) return;
   URL.revokeObjectURL(link.href);
   link.remove();
+}
+
+function clearExportVerdict() {
+  gateReport = null;
+  invalidateDownload();
+  reviewContent.querySelectorAll(".validation-result").forEach((element) => element.remove());
+}
+
+function invalidateExport() {
+  exportAttempt += 1;
+  clearExportVerdict();
+  const button = reviewContent.querySelector(".export-row button");
+  if (button) button.disabled = false;
+  hideStatus();
 }
 
 function addFindingSection(parent, title, findings, warning = false) {
@@ -114,7 +128,10 @@ function makeStatementCard(index, title, evidenceIds, onRemove) {
   addEvidenceButton(actions, evidenceIds);
   const remove = node("button", "text-button danger", "Remove");
   remove.type = "button";
-  remove.addEventListener("click", onRemove);
+  remove.addEventListener("click", () => {
+    invalidateExport();
+    onRemove();
+  });
   actions.append(remove);
   head.append(actions);
   card.append(head);
@@ -211,6 +228,7 @@ function renderSkills(parent) {
     const removeGroup = node("button", "text-button danger", "Remove group");
     removeGroup.type = "button";
     removeGroup.addEventListener("click", () => {
+      invalidateExport();
       currentOutput.skills.splice(skillIndex, 1);
       renderReview();
     });
@@ -289,20 +307,20 @@ function renderReview() {
   if (typeof output.professionalSummary !== "undefined") renderSummary(reviewContent);
   renderSkills(reviewContent);
   renderBullets(reviewContent);
-  addFindingSection(reviewContent, "Validation findings", gateReport.violations);
-  const findings = [...new Set([...(output.warnings || []), ...gateReport.warnings])];
-  addFindingSection(reviewContent, "Review notes", findings, true);
-
-  const gate = node("div", `gate-banner${gateReport.exportAllowed ? "" : " blocked"}`);
-  gate.append(node("span", "gate-icon", gateReport.exportAllowed ? "✓" : "!"));
-  gate.append(node(
-    "span",
-    "",
-    gateReport.exportAllowed
+  addFindingSection(reviewContent, "Generation notes", output.warnings, true);
+  if (gateReport) {
+    const verdict = node("div", "validation-result");
+    addFindingSection(verdict, "Validation findings", gateReport.violations);
+    const notes = gateReport.warnings.filter((warning) => !(output.warnings || []).includes(warning));
+    addFindingSection(verdict, "Review notes", notes, true);
+    const gate = node("div", `gate-banner${gateReport.exportAllowed ? "" : " blocked"}`);
+    gate.append(node("span", "gate-icon", gateReport.exportAllowed ? "✓" : "!"));
+    gate.append(node("span", "", gateReport.exportAllowed
       ? "This draft passed validation. Validate the current text before downloading."
-      : "This draft is not exportable yet. Edit or remove unsupported statements, then ask the server to validate it again.",
-  ));
-  reviewContent.append(gate);
+      : "This draft is not exportable yet. Correct the findings, then validate it again."));
+    verdict.append(gate);
+    reviewContent.append(verdict);
+  }
 
   const exportRow = node("div", "export-row");
   exportRow.append(node("p", "export-note", judgeEnabled
@@ -385,7 +403,7 @@ async function submitJob(event) {
   }
 
   submitButton.disabled = true;
-  exportAttempt += 1;
+  invalidateExport();
   reviewSection.hidden = true;
   questionsSection.hidden = true; // an answer saved while the job runs would make the job's own save of the ledger lose the race
   currentOutput = null;
@@ -446,10 +464,10 @@ async function exportMarkdown() {
   const attempt = ++exportAttempt;
   const jobId = activeJobId;
   const path = `/api/jobs/${encodeURIComponent(jobId)}/export`;
-  const stillCurrent = () => attempt === exportAttempt && JSON.stringify(currentOutput) === draft;
+  const stillCurrent = () => attempt === exportAttempt;
+  clearExportVerdict();
   button.disabled = true;
-  invalidateDownload();
-  hideStatus();
+  setStatus("Submitting the current draft for validation.");
   try {
     let result = await api(path, {
       method: "POST",
@@ -478,25 +496,21 @@ async function exportMarkdown() {
     link.id = "markdown-download";
     link.href = URL.createObjectURL(blob);
     link.download = `resume-evidence-${jobId.slice(0, 8)}.md`;
-    link.addEventListener("click", () => {
-      const url = link.href;
-      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-    }, { once: true });
     reviewContent.querySelector(".export-row").append(link);
     setStatus("This revision passed validation. Use the download button to save the Markdown.", "success");
   } catch (error) {
     if (stillCurrent()) setStatus(friendlyError(error), "error");
   } finally {
-    if (attempt === exportAttempt) {
+    if (stillCurrent()) {
       const currentButton = reviewContent.querySelector(".export-row button");
       if (currentButton) currentButton.disabled = false;
-      if (!stillCurrent()) setStatus("The draft changed. Validate the current revision before downloading.");
     }
   }
 }
 
 const DEFAULT_LEDGER = "default"; // one saved history per signed-in user; the user never names it
 const FRIENDLY_ERRORS = {
+  export_unavailable: "The server could not finish validation. Nothing was exported. Generate a new draft before trying again.",
   judge_failed: "The claim judge did not finish. Nothing was exported. Generate a new draft before trying again.",
   judge_unavailable: "The claim judge is unavailable. Nothing was exported.",
   regenerate_for_export: "The original evidence could not be verified. Generate a new draft before exporting.",
