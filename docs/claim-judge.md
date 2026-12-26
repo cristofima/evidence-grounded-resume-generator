@@ -110,8 +110,9 @@ confirmed the release time for `pr-501`, but the summary is not allowed to reuse
 v22 expectation failures were in workflow: five outputs fell below the bullet minimum, and one run returned an
 invalid skills reply after retry. Workflow includes one run with no bullets in those five.
 
-The v22 deterministic replay found no violations in 127 accepted outputs. That is not a semantic replay. Final
-v22 reports contained 57 scope warnings and 45 cliche warnings; these have not been fully adjudicated.
+The v22 deterministic replay found no violations in 127 accepted outputs. That is not a semantic replay. A manual
+review of all 102 final scope and style warnings found 46 defensible, 54 either grounded or misclassified, and two
+that named a phrase absent from the flagged item. This review does not measure missed claims.
 The v21 control made 512 calls (1,323,577 input and 265,972 output tokens). V22 made 940 calls (2,004,267 input and
 295,863 output tokens), including 654,804 judge input and 28,028 judge output tokens. No dated USD rate was verified.
 
@@ -130,7 +131,18 @@ The holdout rerun is a regression check, not a new blind evaluation.
 In the d10-only end-to-end run (gpt-oss-120b writer, low reasoning, prompt mode, Sonnet 4.6 judge, five repeats per
 architecture), all 10 runs ended `ok` and the deterministic replay found no final violations. Single met the scenario
 expectations in 5/5 runs and workflow in 4/5; its remaining miss produced one bullet instead of the required two.
-No figure finding was recorded. The full 14-scenario matrix and the saved-warning adjudication remain open for v23.
+No figure finding was recorded in the d10-only run.
+
+The full v23 matrix used the same writer, judge, settings, scenarios, and run counts as the matched matrix above,
+from clean commit `157dedb`. Single met 70/70 expectations and workflow met 64/70, against 69/70 and 63/70 in the
+earlier v21 control. The control was not rerun alongside v23. The six workflow misses were all below the bullet
+minimum (one in d10 and five in d14). Each architecture had 65 `ok` runs and five expected refusals. No final
+output was blocked by the judge, and deterministic replay found no violations in the 130 accepted outputs.
+
+First-pass clean rates were 89% for single and 71% for workflow. Two workflow first drafts had figure findings;
+the saved results retain their codes but not the individual findings. The final outputs had 51 scope and 29 style
+warnings, not covered by the v22 adjudication. V23 used 937 calls, 2,003,957 input tokens and 294,070 output tokens,
+including 667,940 judge input and 26,055 judge output tokens. No dated USD rate was verified.
 
 ## Reproduce
 
