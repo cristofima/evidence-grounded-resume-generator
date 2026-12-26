@@ -16,13 +16,14 @@ from evidence_grounded_resume_generator.models.deadline import Deadline
 from evidence_grounded_resume_generator.models.simulated import SimulatedProvider
 from evidence_grounded_resume_generator.serverless import handlers, workflow_steps
 from evidence_grounded_resume_generator.serverless.jobs import job_item, parse_job_request
-from test_serverless import FakeS3, FakeTable
+from test_serverless import FakeS3, FakeTable, _SemanticJudge
 
 ROOT = Path(__file__).resolve().parent.parent
 JOB_ID = "b" * 32
 
 
-def _run_state_machine(monkeypatch: pytest.MonkeyPatch, name: str, with_revision: bool = False) -> tuple[FakeS3, FakeTable]:
+def _run_state_machine(monkeypatch: pytest.MonkeyPatch, name: str, with_revision: bool = False,
+                       judge: _SemanticJudge | None = None) -> tuple[FakeS3, FakeTable]:
     table, s3_client = FakeTable(), FakeS3()
     scenario = load_scenario(ROOT / "samples" / f"{name}.scenario.json")
     s3_client.upload = (ROOT / "samples" / f"{name}.activity.json").read_bytes()
@@ -34,6 +35,9 @@ def _run_state_machine(monkeypatch: pytest.MonkeyPatch, name: str, with_revision
     monkeypatch.setenv("UPLOAD_BUCKET", "test-uploads")
     provider = SimulatedProvider()
     monkeypatch.setattr(workflow_steps, "_providers", lambda deadline, request: (provider, provider))
+    if judge:
+        monkeypatch.setenv("BEDROCK_JUDGE_MODEL_ID", "test-judge")
+        monkeypatch.setattr(handlers, "BedrockProvider", lambda *args, **kwargs: judge)
 
     def call(step: str, **extra: Any) -> dict[str, Any]:
         return workflow_steps.step_handler({"jobId": JOB_ID, "step": step, **extra}, None)
@@ -87,6 +91,15 @@ def test_a_revision_is_part_of_the_saved_result(monkeypatch: pytest.MonkeyPatch)
     saved = json.loads(s3_client.objects[f"results/{JOB_ID}.json"]["Body"])
     assert saved["status"] == "ok"
     assert "writer-revision" in saved["metrics"]["latencyMsByStage"]
+
+
+def test_step_functions_judges_first_and_final_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    judge = _SemanticJudge()
+    s3_client, _ = _run_state_machine(monkeypatch, "d1-clear-initiative", judge=judge)
+    saved = json.loads(s3_client.objects[f"results/{JOB_ID}.json"]["Body"])
+    assert saved["exportAllowed"] and saved["judgeModel"] == judge.model_id
+    assert judge.checks >= 2 and "judge" in saved["metrics"]["latencyMsByStage"]
+    assert "not-judged" not in str(saved["warnings"])
 
 
 class _Machine:

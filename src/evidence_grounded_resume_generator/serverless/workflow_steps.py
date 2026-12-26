@@ -14,21 +14,23 @@ import os
 import time
 from dataclasses import asdict
 from datetime import date
+from hashlib import sha256
 from typing import Any
 
-from ..evidence.activity import InputError, load_activity
+from ..evidence.activity import InputError, MAX_BYTES, load_activity
 from ..evidence.context import RunContext, build_context
 from ..evidence.triage import Triage
+from ..generation.prompts import PROMPT_VERSION
 from ..generation.strategies import (
     TRIAGE_MAX_TOKENS, RunResult, _call, _finish, _insufficient, prune_analysis, review_and_gate,
     writer_analysis)
-from ..models.base import ModelProvider
+from ..models.base import ModelProvider, ProviderError
 from ..models.bedrock import BedrockProvider
 from ..models.deadline import Deadline
 from ..models.metering import CallRecord, Meter
 from ..validation.gate import assemble
 from . import handlers
-from .jobs import context_options, request_from_item, result_payload
+from .jobs import JobRequest, context_options, request_from_item, result_payload
 
 # What a failed step's error text says, as the processor would have reported the same cause.
 TIME_LIMIT_ERRORS = ("TimeLimitError", "Sandbox.Timedout", "TIMED_OUT")
@@ -55,15 +57,29 @@ def _write(job_id: str, name: str, value: Any) -> None:
         ContentType="application/json", CacheControl="private, no-store", ServerSideEncryption="AES256")
 
 
-def _load(job_id: str) -> tuple[Any, RunContext]:
+def _activity(job_id: str) -> bytes:
+    upload = handlers._s3_client().get_object(
+        Bucket=os.environ["UPLOAD_BUCKET"], Key=f"uploads/{job_id}/activity.json")
+    with upload["Body"] as stream:
+        body: bytes = stream.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise InputError(["activity_too_large"])
+    return body
+
+
+def _load(job_id: str) -> tuple[JobRequest, RunContext]:
     """The request and the context the in-process run would build, with the saved triage applied once it exists."""
     item = handlers._table().get_item(Key={"jobId": job_id}).get("Item")
     if not item:
         raise InputError(["job_not_found"])
+    if item.get("judgeRequired") and not os.environ.get("BEDROCK_JUDGE_MODEL_ID"):
+        raise ProviderError("claim judge is unavailable")
     request = request_from_item(item)
-    upload = handlers._s3_client().get_object(
-        Bucket=os.environ["UPLOAD_BUCKET"], Key=f"uploads/{job_id}/activity.json")["Body"].read()
-    today = date.fromisoformat(_read(job_id, "state")["today"]) if _exists(job_id, "state") else date.today()
+    upload = _activity(job_id)
+    state = _read(job_id, "state")
+    if state.get("activitySha256") != sha256(upload).hexdigest():
+        raise InputError(["activity_snapshot_changed"])
+    today = date.fromisoformat(state["today"])
     context = build_context(
         load_activity(upload), company=request.company, role=request.role, start=request.start, end=request.end,
         vacancy=request.vacancy, today=today, nonce=job_id[:8], **context_options(request))
@@ -96,7 +112,8 @@ def _payload_with_analysis(job_id: str, ctx: RunContext) -> dict[str, Any]:
 
 def prepare(job_id: str, deadline: Deadline) -> dict[str, Any]:
     if not _exists(job_id, "state"):  # a repeated execution keeps the first start, so the date cannot move
-        _write(job_id, "state", {"today": date.today().isoformat(), "startedAt": time.time()})
+        _write(job_id, "state", {"today": date.today().isoformat(), "startedAt": time.time(),
+                                  "activitySha256": sha256(_activity(job_id)).hexdigest()})
     _, ctx = _load(job_id)
     return {"jobId": job_id, "batches": list(range(len(ctx.triage_payloads())))}
 
@@ -162,7 +179,7 @@ def reviewer_step(job_id: str, deadline: Deadline) -> dict[str, Any]:
     request, ctx = _load(job_id)
     _, reviewer = _providers(deadline, request)
     draft = _read(job_id, "draft")
-    review, report, issues = review_and_gate(meter, reviewer, ctx, draft)
+    review, report, issues = review_and_gate(meter, reviewer, ctx, draft, handlers._claim_judge(deadline))
     clean = report.ok and review["verdict"] == "pass"
     _write(job_id, "review", {
         "review": review, "firstPassClean": clean, "firstPassCodes": sorted(report.codes), "revisionIssues": issues,
@@ -194,6 +211,7 @@ def finish(job_id: str, deadline: Deadline) -> dict[str, Any]:
         name = entry["Key"].rsplit("/", 1)[1].removesuffix(".json")
         result.meter.calls.extend(CallRecord(**c) for c in _read(job_id, name)["calls"])
     result.triage = ctx.triage
+    judge = handlers._claim_judge(deadline)
     if ctx.status != "ok":
         result = _insufficient(result, ctx, started)
     else:
@@ -204,10 +222,13 @@ def finish(job_id: str, deadline: Deadline) -> dict[str, Any]:
         result.first_draft = assemble(draft, ctx)
         result.first_pass_clean = review["firstPassClean"]
         result.first_pass_codes = review["firstPassCodes"]
-        result = _finish(result, ctx, started, _read(job_id, "revised") if _exists(job_id, "revised") else draft)
+        result = _finish(result, ctx, started, _read(job_id, "revised") if _exists(job_id, "revised") else draft, judge)
     review = _read(job_id, "review") if ctx.status == "ok" else {}
     data = result_payload(result, ctx, (), review.get("reviewerModel"), context_options(request)["max_triage_batches"])
     data["orchestration"] = "step-functions"
+    data["evidenceSnapshot"] = {"sha256": state["activitySha256"], "date": state["today"]}
+    if judge:
+        data.update(judgeModel=judge.model_id, promptVersion=PROMPT_VERSION)
     result_key = handlers.save_result(job_id, data)
     handlers._set_job_status(job_id, handlers.JOB_STATUS[result.status], result_key=result_key,
                              error_code="generation_error" if result.status == "error" else None)

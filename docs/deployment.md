@@ -6,7 +6,9 @@ data only (`samples/`); do not upload a real export to a stack you are testing.
 > **Status.** The stack synthesizes and its offline tests pass. It has been deployed to a real account, destroyed and deployed
 > again from scratch, and the API journey and the browser journey ran with synthetic files (job, result, evidence drawer,
 > answered question, Markdown export, ledger questions kept across sessions, a `single` job with a ledger and a `workflow`
-> job through Step Functions). An inference-profile model and the Lambda time limit have not been verified yet.
+> job through Step Functions). That verification predates the asynchronous claim-judge export. The judge path has
+> offline checks; it still needs the AWS smoke below. An inference-profile model and the Lambda time limit have not
+> been verified yet.
 > On Windows, if `npm run deploy` fails with EPERM while staging assets, run
 > `npx cdk deploy -o $env:TEMP\cdk-out ...` instead.
 
@@ -44,12 +46,13 @@ the stack behind except the shared CDK bootstrap resources.
 Set-Location infra
 npm ci
 npm run synth        # builds the Lambda asset and renders the template; creates no resources
-npm run deploy -- -c bedrockModelId=us.anthropic.claude-sonnet-4-6 -c allowedOrigin=http://localhost:5173
+npm run deploy -- -c bedrockJudgeModelId=us.anthropic.claude-sonnet-4-6 -c stepFunctions=true
 Set-Location ..
 ```
 
 Context values: `bedrockModelId` (default `openai.gpt-oss-120b-1:0`), `bedrockReviewerModelId` (optional, the workflow
-reviewer), `bedrockRoutedRegions` (Regions an inference profile routes to; `us.*` defaults to `us-east-1`, `us-east-2` and
+reviewer), `bedrockJudgeModelId` (optional; enables the shared claim judge and asynchronous edit validation),
+`bedrockRoutedRegions` (Regions an inference profile routes to; `us.*` defaults to `us-east-1`, `us-east-2` and
 `us-west-2`), `allowedOrigin` (the CORS origin of the UI, default `http://localhost:5173`) and `stepFunctions=true` (runs
 workflow jobs without a ledger as a Step Functions state machine, one Lambda per model step, evidence in S3 under `runs/`;
 the default keeps the in-process workflow). Run `npm run deploy` or build the asset first with
@@ -72,7 +75,22 @@ Open `http://localhost:5173` and, with a synthetic file such as `samples\d12-can
 1. Enter company, role and confirmed dates, upload the file and wait for the job to finish.
 2. Open a statement and check that its evidence drawer shows the supporting records.
 3. Answer a pending question, reload the page and confirm it is gone from the list and appears in the drawer of its theme.
-4. Generate again, then export the Markdown. A result with gate violations must not export.
+4. Generate again. Edit the summary to assert a synthetic metric not supported by the associated records and submit it
+   for export validation. The pending state must not offer a download. On rejection, the edited text must remain visible
+   and no Markdown must be returned. Correct or remove it, validate again, and check the downloaded revision.
+5. Try both browser strategies. Use the API without `ledgerId` to check the opt-in Step Functions route separately; the
+   browser supplies a ledger, so its workflow stays in the processor. Record the tested revision, judge and writer IDs,
+   time to draft and export, token usage and error status. A failed judge must not return Markdown.
+
+### Export API
+
+With a judge configured, `POST /jobs/{jobId}/export` accepts `{"output": ...}` and returns `202` with `validationId`.
+The same revision for the same job and judge configuration reuses that ID. Poll the IAM-authorized
+`GET /jobs/{jobId}/export/{validationId}` as the job owner. `PENDING` has no output; `REJECTED` returns findings;
+`FAILED` returns an error code; only `SUCCEEDED` contains Markdown and judge usage. If the activity snapshot is
+unavailable or differs from the one used for generation, regenerate. Without a judge, the legacy route checks only the
+gate and returns `200` or `422` synchronously with `not-judged`; it does not downgrade a job that required a judge.
+An edited draft with a blocking deterministic finding is returned for correction without spending a judge call.
 
 What to expect on the synthetic sample (the same screens, captured against a deployed stack):
 

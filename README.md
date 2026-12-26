@@ -43,7 +43,8 @@ characters (three lines) and lead verbs used more than twice. It also warns when
 initiative's commits but not its pull request (`anchor-not-cited`), since the evidence drawer would then show scaffold
 commits under a claim that the pull request describes.
 
-What a text claims has no fixed format, so a [claim judge](docs/claim-judge.md) reads it in the CLI and the matrix:
+What a text claims has no fixed format, so a [claim judge](docs/claim-judge.md) reads it in the CLI, the matrix and
+AWS deployments configured with `bedrockJudgeModelId`:
 unsupported figures and leadership, lengths of experience and record counts **block**, scope and cliches **warn**, and a
 summary that stays unsupported is left out. Both architectures get one repair or
 revision call, then the result is `violations` and cannot be exported. Replies from the triage and from intermediate
@@ -233,7 +234,10 @@ sequenceDiagram
     Browser->>S3: fetch generated result
     Browser->>Local proxy: POST /api/jobs/{jobId}/export
     Local proxy->>API Gateway: POST /jobs/{jobId}/export (SigV4)
-    API Gateway->>Local proxy: gate findings + Markdown only when allowed
+    API Gateway->>Local proxy: validation ID when the claim judge is configured
+    S3->>Processor Lambda: stored edit event
+    Browser->>Local proxy: poll export validation status
+    Local proxy->>Browser: findings or Markdown for the checked edit
 ```
 
 `POST /jobs` accepts `company`, `role`, `start`, `end`, and optional `strategy`, `vacancy`, `focus`, `maxBullets`,
@@ -241,8 +245,11 @@ sequenceDiagram
 using the returned presigned POST fields. `GET /jobs/{jobId}` returns status and, when available, a result URL valid for
 60 seconds. Uploads are limited to 5 MB. S3 objects and DynamoDB jobs are configured for seven-day expiration. The
 processor retries transient failures up to three invocations, then records a generic failure code; prompts, evidence
-and generated text are not written to application logs. `POST /jobs/{jobId}/export` rebuilds the evidence context and
-reruns the deterministic gate over the edited output. It returns Markdown only when the gate passes.
+and generated text are not written to application logs. With `bedrockJudgeModelId` configured, export returns `202`
+and a validation ID. Poll `GET /jobs/{jobId}/export/{validationId}` for the findings or Markdown for that exact edit.
+The worker uses the original evidence and candidate answers, and runs both the gate and the judge. A blocked edit or a
+failed judge never returns Markdown. Without the judge, legacy jobs return the gate-only verdict with `not-judged`.
+See the [deployment guide](docs/deployment.md) for the full contract and browser smoke check.
 
 A job with a `ledgerId` uses the same evidence ledger as the CLI, kept in a DynamoDB table that only the processor can
 read and write: the cached triage, the themes and the candidate's answers. A ledger ID is scoped to the IAM caller who
@@ -351,7 +358,7 @@ embellishment happens; only a stronger reviewer or human scoring measures it.
   support a bullet. A commit normally stays with its pull request; if the PR is flagged, the PR is excluded and its
   commits remain separate evidence because the linked issue text is attached only to the PR. A model that misses an
   injection leaves the record in. The gate still checks identifiers; figures and record counts are checked by the
-  claim judge only in the CLI and evaluation matrix. Saved triage (IDs only) lets the deterministic checks be replayed
+  claim judge in the CLI, evaluation matrix and judge-enabled AWS deployments. Saved triage lets deterministic checks be replayed
   offline, not the claim judge.
 - Skills carry a literal evidence quote instead of being matched against a vocabulary, so any name a model gives a
   skill is judged by whether its proof exists. A skill whose quote is not in the evidence blocks the first draft and

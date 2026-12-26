@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from hashlib import sha256
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Sequence
@@ -15,8 +16,8 @@ from ..evidence.facts import CandidateFact
 from ..evidence.ledger import Ledger, triage_key
 from ..evidence.triage import Triage
 from ..generation.judge import check_output
-from ..generation.prompts import triage_prompt_hash
-from ..generation.strategies import STRATEGIES, RunResult, run_workflow
+from ..generation.prompts import PROMPT_VERSION, triage_prompt_hash
+from ..generation.strategies import STRATEGIES, RunResult, run_single, run_workflow
 from ..models.base import ModelProvider
 from ..models.metering import Meter
 from ..markdown import to_markdown
@@ -117,7 +118,8 @@ def context_options(request: JobRequest) -> dict[str, Any]:
 
 
 def run_job(activity_json: bytes, request: JobRequest, provider: ModelProvider, job_id: str,
-            ledger: Ledger | None = None, reviewer: ModelProvider | None = None) -> dict[str, Any]:
+            ledger: Ledger | None = None, reviewer: ModelProvider | None = None,
+            judge: ModelProvider | None = None) -> dict[str, Any]:
     """Run the existing ingestion, generation and gate for one uploaded job.
 
     With a ledger, the run reuses its cached triage, themes and answers like the local CLI, and records what it
@@ -125,18 +127,24 @@ def run_job(activity_json: bytes, request: JobRequest, provider: ModelProvider, 
     gated with the same confirmed facts.
     """
     records = load_activity(activity_json)
+    today = date.today()
     facts = ledger.facts() if ledger else ()
     options = context_options(request)
     context = build_context(
         records, company=request.company, role=request.role, start=request.start, end=request.end,
-        vacancy=request.vacancy, today=date.today(), nonce=job_id[:8], facts=facts, **options)
+        vacancy=request.vacancy, today=today, nonce=job_id[:8], facts=facts, **options)
     key = triage_key(provider.model_id, triage_prompt_hash(), context.vacancy) if ledger else ""
     if ledger:
         context = ledger.prime(context, key)
-    result = run_workflow(context, provider, reviewer) if reviewer else STRATEGIES[request.strategy](context, provider)
+    result = (run_workflow(context, provider, reviewer, judge) if request.strategy == "workflow"
+              else run_single(context, provider, judge))
     if ledger:
         ledger.record_run(context, key, result.triage, result.questions, result.clarified, result.ledger_themes)
-    return result_payload(result, context, facts, reviewer.model_id if reviewer else None, options["max_triage_batches"])
+    data = result_payload(result, context, facts, reviewer.model_id if reviewer else None, options["max_triage_batches"])
+    data["evidenceSnapshot"] = {"sha256": sha256(activity_json).hexdigest(), "date": today.isoformat()}
+    if judge:
+        data.update(judgeModel=judge.model_id, promptVersion=PROMPT_VERSION)
+    return data
 
 
 def result_payload(result: RunResult, context: RunContext, facts: Sequence[CandidateFact],
@@ -161,6 +169,9 @@ def validate_edited_output(
     output: Any,
     job_id: str,
     facts: Sequence[CandidateFact] = (),
+    *,
+    judge: ModelProvider | None = None,
+    today: date | None = None,
 ) -> dict[str, Any]:
     """Rebuild the evidence context and gate user edits before producing downloadable Markdown."""
     context = build_context(
@@ -170,7 +181,7 @@ def validate_edited_output(
         start=request.start,
         end=request.end,
         vacancy=request.vacancy,
-        today=date.today(),
+        today=today or date.today(),
         nonce=job_id[:8],
         facts=tuple(facts),
         **context_options(request),
@@ -184,12 +195,19 @@ def validate_edited_output(
         **(experience if isinstance(experience, dict) else {}),
         **context.experience,
     }
-    report = check_output(Meter(), None, reviewed, context)  # no judge here yet: the report says so
+    meter = Meter()
+    report = check_output(meter, judge, reviewed, context, require_clean_gate=True)
     result: dict[str, Any] = {
         "exportAllowed": report.ok,
         "violations": [str(issue) for issue in report.violations],
         "warnings": [str(issue) for issue in report.warnings],
     }
+    if judge:
+        result.update(judgeModel=judge.model_id, promptVersion=PROMPT_VERSION, metrics={
+            "invocations": meter.invocations, "inputTokens": meter.input_tokens,
+            "outputTokens": meter.output_tokens, "latencyMs": sum(meter.latency_by_stage().values()),
+            "retries": meter.retries,
+        })
     if report.ok:
         result["markdown"] = to_markdown(reviewed)
     return result
@@ -221,5 +239,7 @@ def job_item(job_id: str, request: JobRequest, created_at: str, expires_at: int,
         item[key] = value
     if request.ledger_id is not None:
         item["ledgerOwner"] = ledger_owner or "local"
+    if ledger_owner is not None:
+        item["owner"] = ledger_owner
     return item
 

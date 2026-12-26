@@ -8,6 +8,8 @@ on:
       - "tests/**"
       - "scripts/**"
       - "samples/**"
+      - "infra/**"
+      - "frontend/**"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/ci.yml"
@@ -51,6 +53,9 @@ jobs:
 
       - name: Lint (ruff)
         run: uv run --locked --no-sync ruff check . --output-format github
+
+      - name: Check review UI syntax
+        run: node --check frontend/app.js
 
   typecheck:
     name: Type check
