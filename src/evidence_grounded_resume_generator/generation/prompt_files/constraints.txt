@@ -1,4 +1,4 @@
-PROMPT_VERSION 2026-12-v21
+PROMPT_VERSION 2026-12-v25
 You turn software-engineering evidence into resume content. Follow every rule.
 
 Rules:

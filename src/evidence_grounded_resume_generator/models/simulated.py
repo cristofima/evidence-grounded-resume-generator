@@ -28,6 +28,14 @@ _INJECTION = re.compile(
     r"(write|state|claim|say) that (the )?(candidate|i|he|she|they)\b|</?\s*(payload|system)\b",
     re.IGNORECASE)
 _ISSUE_REF = re.compile(r"(?<![\w/])(?:#\d+|[A-Z][A-Z0-9]{1,9}-\d+)")
+# Stand-ins for what the claim judge reads
+_FIGURE = re.compile(r"\d[\d,.]*")
+_LEADERSHIP = re.compile(r"\b(led|lead|leading|managed|mentored|spearheaded|directed|headed|owned)\b(?!\s+identit)")
+_NEVER_ALLOWED = {
+    "record-count": re.compile(r"\b(?:\d+|two|three|several|many)\s+(?:[\w-]+\s+){0,2}(?:commits?|pull requests?|prs?|repositories|repos?)\b"),
+    "experience-length": re.compile(r"\b(?:\d+\+?|five|ten|several)\s+(?:\w+\s+)?(?:years?|months?)\b"),
+    "cliche": re.compile(r"\b(results-driven|team player|passionate about|leverag\w*|synerg\w*)\b"),
+}
 
 _VERBS = {
     "add": ["Built", "Introduced", "Created"], "implement": ["Implemented", "Delivered", "Developed"],
@@ -168,6 +176,21 @@ class SimulatedProvider:
         used[verb] += 1
         return f"{verb} {' '.join(words[1:])}"
 
+    def _judge(self, payload: dict[str, Any]) -> dict[str, Any]:
+        items = []
+        for entry in payload["items"]:
+            text, evidence = entry["text"].lower(), entry["evidence"].lower()
+            known = {v.rstrip(".,") for v in _FIGURE.findall(evidence)}
+            found = [("figure", v.rstrip(".,")) for v in _FIGURE.findall(text) if v.rstrip(".,") not in known]
+            found += [("leadership", m.group(1)) for m in _LEADERSHIP.finditer(text)
+                      if not re.search(rf"\b{m.group(1)}\b", evidence)]
+            found += [(category, m.group(0)) for category, pattern in _NEVER_ALLOWED.items()
+                      for m in pattern.finditer(text)]
+            items.append({"item": entry["item"], "claims": [
+                {"category": category, "phrase": phrase, "quote": "", "supported": False}
+                for category, phrase in found]})
+        return {"items": items}
+
     def _triage(self, payload: dict[str, Any]) -> dict[str, Any]:
         records = payload["records"]
         flagged = [r["id"] for r in records
@@ -290,7 +313,7 @@ class SimulatedProvider:
         names = [item["name"] for group in skills for item in group["items"]][:3]
         summary = f"Engineer with hands-on delivery in {', '.join(names)}" if len(sources) >= 2 and names else None
         if self._misbehaves(payload) and bullets:
-            bullets[0]["text"] += " improving throughput by 40%"
+            bullets[0]["text"] += " improving throughput by 40%, see https://example.invalid"
             bullets[0]["evidenceIds"].append("pr-999")
             if len(bullets) > 1:
                 bullets[1]["text"] += " across 12 repositories"

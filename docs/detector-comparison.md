@@ -15,6 +15,9 @@ The claims are in [`samples/claims/grounding-claims.json`](../samples/claims/gro
 with a labelled defect, over the synthetic scenarios. Each one says whether a saved model run wrote it (`output`,
 possibly shortened) or it was written for this test (`constructed`).
 
+The gate results below were measured before its checks on figures, leadership, cliches, durations and record counts
+were replaced by the [claim judge](claim-judge.md), so a run today flags fewer claims in the gate column.
+
 ## Requirements
 
 - AWS credentials with the actions in [iam-policy.example.json](iam-policy.example.json), including the Guardrails
@@ -107,7 +110,13 @@ Two other things were tried, outside the repository, and neither is part of the 
   invented figure among well-supported statements scored above the 0.7 threshold in both tiers.
 
 On scenario `d14`, whose records only carry issue numbers and version strings, gpt-oss-120b invented no metric in 10 live
-runs (5 per architecture). The gap remains: the gate alone does not catch a figure that reuses a number.
+runs (5 per architecture).
+
+The deterministic gate no longer checks figures. CLI generation and evaluation use the [claim judge](claim-judge.md)
+to check whether the cited evidence supports the quantity in context, including numbers written in words. Product and
+version names are not quantities. A finding can block export or cause a flagged summary to be omitted. The serverless
+path does not yet run this check. The live collision regression passed on the synthetic fixture; it does not measure
+how often the writer produces such claims or how often the judge misses one on other inputs.
 
 ## Instructions hidden in the records
 

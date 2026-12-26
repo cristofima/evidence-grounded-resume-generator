@@ -19,7 +19,7 @@ def test_repair_loop_recovers_and_the_gate_records_what_it_caught():
     summary = run("hallucinating_once")["summary"]
     assert all(acceptance(summary).values())
     for data in summary.values():
-        assert data["firstPassClean"] < 1 and "unsupported-figure" in data["firstPassViolations"]
+        assert data["firstPassClean"] < 1 and "unknown-evidence-id" in data["firstPassViolations"]
 
 
 def test_persistent_hallucination_fails_acceptance():
@@ -41,6 +41,7 @@ def test_cli_generate_exports_markdown_only_when_ok(tmp_path, capsys):
     assert main(base + ["--behavior", "hallucinating", "--out", str(tmp_path / "bad")]) == 2
     assert not (tmp_path / "bad" / "cv.md").exists()
     assert json.loads((tmp_path / "bad" / "result.json").read_text())["violations"]
+    assert "violation: unsupported-figure" in capsys.readouterr().out
 
 
 def test_post_hoc_review_covers_every_finished_output_of_both_strategies(tmp_path):
@@ -106,12 +107,14 @@ def test_first_draft_is_kept_with_outputs_and_replayed_by_the_review():
     from evidence_grounded_resume_generator.evidence.triage import Triage
     from evidence_grounded_resume_generator.validation.gate import validate_output
     plain = evaluate(SAMPLES, ["single"], lambda: SimulatedProvider("hallucinating_once"), 1, TODAY)
-    assert "firstDraft" not in plain["records"][0]
+    assert all("firstDraft" not in r and "firstPassViolations" not in r for r in plain["records"])
     result = evaluate(SAMPLES, ["single", "workflow"], lambda: SimulatedProvider("hallucinating_once"), 1, TODAY,
                       keep_outputs=True)
     repaired = [r for r in result["records"] if r["status"] == "ok" and r["firstPassCodes"]]
     assert {r["strategy"] for r in repaired} == {"single", "workflow"}
     assert all(r["firstDraft"] and r["firstDraft"] != r["output"] for r in repaired)
+    assert all({detail.split()[0].rstrip(":") for detail in r["firstPassViolations"]} == set(r["firstPassCodes"])
+               for r in repaired)
     record = repaired[0]
     ctx = build_scenario_context(SAMPLES / f"{record['scenario']}.activity.json",
                                  load_scenario(SAMPLES / f"{record['scenario']}.scenario.json"), TODAY)

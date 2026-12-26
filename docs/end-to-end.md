@@ -111,9 +111,10 @@ What the app does after the export:
    makes the reviewer another model). The workflow keeps at most `max_bullets` themes and warns about lifecycle stages
    with evidence but no bullet. Both share the constraints prompt and the gate. The analyst's themes are saved in
    `result.json` under `themes`; with `--ledger`, the stable themes of the ledger come first (see below).
-4. **Gate** (`validation/gate.py`): deterministic checks. Every bullet and skill must cite real evidence IDs; no figure,
-   company, URL or hash the evidence does not contain; no dash connectors, banned cliches or repeated lead verbs. One
-   repair attempt is allowed.
+4. **Gate** (`validation/gate.py`): deterministic checks. Every bullet and skill must cite real evidence IDs; no URL or
+   hash; no dash connectors or repeated lead verbs. The [claim judge](claim-judge.md) also blocks unsupported figures
+   and leadership, lengths of experience and record counts, and warns about scope and cliches. One repair attempt is
+   allowed; a summary that stays unsupported is left out.
 5. **Export** `cv.md` only when the status is `ok`.
 
 Exit code: 0 `ok`, 2 violations or error, 3 insufficient evidence (refused with no generation call).
@@ -160,7 +161,7 @@ uv run resume-evidence generate ... --ledger private-exports\my-run\ledger.json 
 - **Answers.** In the interactive prompt: empty skips, `no number` closes a figure question, `not mine` removes a pull
   request and its commits (attribution), `YYYY-MM YYYY-MM` removes a date range (period), anything else is a statement.
   `--file` takes a JSON list. A figure or scope statement reaches the writing steps and the reviewer only next to its
-  own group, and the gate allows its figures only in bullets that cite that group.
+  own group. The claim judge sees candidate-confirmed figures only for bullets citing that group.
 
 The ledger holds IDs, grades, short theme names, questions and your answers, never evidence text. Keep it out of
 version control, like the exports. A ledger written before themes existed (version 1) is upgraded on load: its

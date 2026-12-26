@@ -23,6 +23,8 @@ from .models.base import ModelProvider
 from .models.bedrock import BedrockProvider
 from .models.simulated import SimulatedProvider
 
+JUDGE_MODEL = "us.anthropic.claude-sonnet-4-6"  # the one that passed the held-out cases (docs/claim-judge.md)
+
 
 def _extra_fields(args: argparse.Namespace) -> dict[str, Any]:
     extra = json.loads(args.extra_fields) if args.extra_fields else {}
@@ -40,6 +42,13 @@ def _provider_factory(args: argparse.Namespace):
                                    extra_fields=extra or None)
         return lambda: provider
     return lambda: SimulatedProvider(args.behavior)
+
+
+def _judge(args: argparse.Namespace) -> ModelProvider:
+    """The claim judge is its own model on Bedrock; offline, the simulator stands in for it."""
+    if args.provider == "bedrock":
+        return BedrockProvider(args.judge_model_id, args.region, structured="auto")
+    return SimulatedProvider(args.behavior)
 
 
 def _run_info(args: argparse.Namespace, started: str, price: tuple[float, float] = (0.0, 0.0)) -> dict[str, Any]:
@@ -60,6 +69,11 @@ def _add_provider_args(parser: argparse.ArgumentParser) -> None:
                         help="gpt-oss only: reasoning_effort in additionalModelRequestFields")
     parser.add_argument("--effort", help="Converse outputConfig.effort, e.g. low")
     parser.add_argument("--extra-fields", help='JSON for additionalModelRequestFields, e.g. \'{"thinking": {"type": "disabled"}}\'')
+
+
+def _add_judge_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--judge-model-id", default=JUDGE_MODEL,
+                        help="Bedrock only: the model that judges figures, leadership, scope and other free claims")
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -83,18 +97,19 @@ def cmd_generate(args: argparse.Namespace) -> int:
             print(f"ledger: upgraded from version {ledger.upgraded_from}; answers kept, the triage is made again")
         ctx = ledger.prime(ctx, key)
     started = now()
+    judge = _judge(args)
     if args.reviewer_model_id:
         if args.strategy != "workflow" or args.provider != "bedrock":
             print("error: --reviewer-model-id needs --strategy workflow and --provider bedrock", file=sys.stderr)
             return 1
         reviewer = BedrockProvider(args.reviewer_model_id, args.region, structured="auto")
-        result = run_workflow(ctx, provider, reviewer)
+        result = run_workflow(ctx, provider, reviewer, judge)
     else:
-        result = STRATEGIES[args.strategy](ctx, provider)
+        result = STRATEGIES[args.strategy](ctx, provider, judge=judge)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     saved = {**result.to_dict(), "scenario": Path(args.scenario).name.removesuffix(".json").removesuffix(".scenario"),
-             "ledger": bool(ledger), "run": _run_info(args, started)}
+             "ledger": bool(ledger), "run": {**_run_info(args, started), "judgeModel": judge.model_id}}
     if args.reviewer_model_id:
         saved["reviewerModel"] = args.reviewer_model_id
     (out / "result.json").write_text(json.dumps(saved, indent=2), encoding="utf-8")
@@ -104,6 +119,8 @@ def cmd_generate(args: argparse.Namespace) -> int:
           f"tokens={result.meter.input_tokens}+{result.meter.output_tokens}")
     for issue in (result.report.violations if result.report else []):
         print(f"  violation: {issue}")
+    for issue in (result.report.warnings if result.report else []):
+        print(f"  warning: {issue}")
     if result.error:
         print(f"  error: {result.error}")
     if ledger:
@@ -203,9 +220,10 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         print("error: --price-date and --price-source are required when a price is given", file=sys.stderr)
         return 1
     started = now()
+    judge = _judge(args)
     result = evaluate(Path(args.samples), args.strategies.split(","), _provider_factory(args), args.runs,
-                      price=price, keep_outputs=args.keep_outputs)
-    result["run"] = _run_info(args, started, price)
+                      price=price, keep_outputs=args.keep_outputs, judge_factory=lambda: judge)
+    result["run"] = {**_run_info(args, started, price), "judgeModel": judge.model_id}
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -292,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
     generate.add_argument("--ledger", help="local JSON kept between runs (keep it out of version control): caches the "
                                            "triage, asks the candidate about unclear evidence and applies the answers")
     _add_provider_args(generate)
+    _add_judge_arg(generate)
     generate.set_defaults(handler=cmd_generate)
 
     questions = commands.add_parser("questions", help="list the questions a ledger holds for the candidate")
@@ -319,6 +338,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--price-source", help="where the prices were read, e.g. the AWS pricing page URL")
     run.add_argument("--keep-outputs", action="store_true", help="store each generated CV in the result file")
     _add_provider_args(run)
+    _add_judge_arg(run)
     run.set_defaults(handler=cmd_evaluate)
 
     review = commands.add_parser("review", help="run the reviewer over the finished outputs of an evaluation")
