@@ -137,7 +137,8 @@ class FakeS3:
 
     def list_objects_v2(self, *, Bucket: str, Prefix: str, MaxKeys: int = 1000) -> dict[str, Any]:
         keys = sorted(key for key in self.objects if key.startswith(Prefix))[:MaxKeys]
-        return {"KeyCount": len(keys), "Contents": [{"Key": key} for key in keys]}
+        return {"KeyCount": len(keys), "Contents": [
+            {"Key": key, "LastModified": self.objects[key]["LastModified"]} for key in keys]}
 
 
 @pytest.fixture
@@ -241,6 +242,24 @@ def test_async_export_blocks_an_edited_summary_then_validates_exact_correction(
     assert submit("Improved release throughput by 30%.") == invalid
     process(invalid)  # duplicate S3 delivery must not repeat a paid call
     assert judge.checks == checks
+
+    bullet = output["experience"]["bullets"][0]
+    original_ids = bullet["evidenceIds"]
+    bullet["evidenceIds"] = ["commit-99999"]
+    invalid_citation = submit("Built automated releases.")
+    bullet["evidenceIds"] = original_ids
+    process(invalid_citation)
+    _, gate_rejected = read(invalid_citation)
+    assert gate_rejected["status"] == "REJECTED" and "unknown-evidence-id" in str(gate_rejected["violations"])
+    assert "markdown" not in gate_rejected and judge.checks == checks
+
+    near_expiry = submit("Automated release checks.")
+    now = datetime.now(timezone.utc).timestamp()
+    with monkeypatch.context() as clock:
+        clock.setattr(export_checks, "_now", lambda: now + export_checks.WAIT_SECONDS - 10)
+        process(near_expiry)
+        assert read(near_expiry) == (200, {"status": "FAILED", "error": "time_limit"})
+        assert judge.checks == checks
 
     valid = submit(output["professionalSummary"] or "Built a deployment pipeline.")
     process(valid)

@@ -17,7 +17,7 @@ from ..evidence.ledger import Ledger, triage_key
 from ..evidence.triage import Triage
 from ..generation.judge import check_output
 from ..generation.prompts import PROMPT_VERSION, triage_prompt_hash
-from ..generation.strategies import STRATEGIES, RunResult, run_workflow
+from ..generation.strategies import STRATEGIES, RunResult, run_single, run_workflow
 from ..models.base import ModelProvider
 from ..models.metering import Meter
 from ..markdown import to_markdown
@@ -137,7 +137,7 @@ def run_job(activity_json: bytes, request: JobRequest, provider: ModelProvider, 
     if ledger:
         context = ledger.prime(context, key)
     result = (run_workflow(context, provider, reviewer, judge) if request.strategy == "workflow"
-              else STRATEGIES[request.strategy](context, provider, judge=judge))
+              else run_single(context, provider, judge))
     if ledger:
         ledger.record_run(context, key, result.triage, result.questions, result.clarified, result.ledger_themes)
     data = result_payload(result, context, facts, reviewer.model_id if reviewer else None, options["max_triage_batches"])
@@ -196,7 +196,7 @@ def validate_edited_output(
         **context.experience,
     }
     meter = Meter()
-    report = check_output(meter, judge, reviewed, context)
+    report = check_output(meter, judge, reviewed, context, require_clean_gate=True)
     result: dict[str, Any] = {
         "exportAllowed": report.ok,
         "violations": [str(issue) for issue in report.violations],

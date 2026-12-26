@@ -3,25 +3,27 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from datetime import date, datetime, timezone
 from hashlib import sha256
 from typing import Any
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from ..evidence.activity import InputError, MAX_BYTES
 from ..evidence.facts import CandidateFact
 from ..generation.prompts import PROMPT_VERSION
 from ..models.base import ModelProvider, ProviderError
-from ..models.deadline import TimeLimitError
+from ..models.deadline import Deadline, TimeLimitError
 from .jobs import JOB_ID_PATTERN, JobRequestError, request_from_item, validate_edited_output
 
 REQUEST_KEY = re.compile(r"^export-checks/([0-9a-f]{32})/([0-9a-f]{64})/edit\.json$")
 VALIDATION_ID = re.compile(r"[0-9a-f]{64}")
 WAIT_SECONDS = 20 * 60
 MISSING_OBJECT = {"404", "NoSuchKey", "NotFound"}
+LOG = logging.getLogger(__name__)
 
 
 class SnapshotUnavailable(ValueError):
@@ -52,6 +54,15 @@ def _body(obj: Any, limit: int) -> bytes:
     if len(body) > limit:
         raise SnapshotUnavailable("stored input exceeds its size limit")
     return body
+
+
+def _read_snapshot(s3: Any, key: str, limit: int) -> bytes:
+    try:
+        return _body(_object(s3, key), limit)
+    except ClientError as error:
+        if _code(error) in MISSING_OBJECT or (_code(error) in {"403", "AccessDenied"} and not _exists(s3, key)):
+            raise SnapshotUnavailable("the job result or original upload is no longer available") from error
+        raise
 
 
 def _code(error: ClientError) -> str:
@@ -91,15 +102,16 @@ def get(table: Any, s3: Any, path: dict[str, Any], owner: str) -> tuple[int, dic
     item = table.get_item(Key={"jobId": job_id}, ConsistentRead=True).get("Item")
     if not item or item.get("owner") != owner or item["expiresAt"] <= _now():
         return missing
-    bucket = os.environ["UPLOAD_BUCKET"]
     result_key = _key(job_id, validation_id, "result")
-    if _exists(s3, result_key):
-        return 200, json.loads(_body(_object(s3, result_key), 2 * 1024 * 1024))
     edit_key = _key(job_id, validation_id, "edit")
-    if not _exists(s3, edit_key):
+    prefix = edit_key.rsplit("/", 1)[0] + "/"
+    listing = s3.list_objects_v2(Bucket=os.environ["UPLOAD_BUCKET"], Prefix=prefix, MaxKeys=2)
+    objects = {entry["Key"]: entry["LastModified"] for entry in listing.get("Contents", [])}
+    if result_key in objects:
+        return 200, json.loads(_body(_object(s3, result_key), 2 * 1024 * 1024))
+    if edit_key not in objects:
         return missing
-    edit = s3.head_object(Bucket=bucket, Key=edit_key)
-    if _now() >= edit["LastModified"].timestamp() + WAIT_SECONDS:
+    if _now() >= objects[edit_key].timestamp() + WAIT_SECONDS:
         return 200, {"status": "FAILED", "error": "time_limit"}
     return 200, {"status": "PENDING"}
 
@@ -109,10 +121,8 @@ def _validate(s3: Any, item: dict[str, Any], body: bytes, judge: ModelProvider) 
     if item.get("resultKey") != f"results/{job_id}.json":
         raise SnapshotUnavailable("the job result is not available")
     result_key, upload_key = item["resultKey"], f"uploads/{job_id}/activity.json"
-    if not _exists(s3, result_key) or not _exists(s3, upload_key):
-        raise SnapshotUnavailable("the job result or original upload is no longer available")
-    result = json.loads(_body(_object(s3, result_key), 2 * 1024 * 1024))
-    original = _body(_object(s3, upload_key), MAX_BYTES)
+    result = json.loads(_read_snapshot(s3, result_key, 2 * 1024 * 1024))
+    original = _read_snapshot(s3, upload_key, MAX_BYTES)
     snapshot = result.get("evidenceSnapshot")
     triage = result.get("triage")
     if (not isinstance(snapshot, dict) or snapshot.get("sha256") != sha256(original).hexdigest()
@@ -145,7 +155,8 @@ def process(table: Any, s3: Any, job_id: str, validation_id: str, judge: ModelPr
                 if _code(error) == "ConditionalCheckFailedException":
                     return
                 raise
-            validation = _validate(s3, item, body, judge)
+            export_deadline = Deadline(lambda: (expires - _now()) * 1000)
+            validation = _validate(s3, item, body, export_deadline.wrap(judge))
             output = {"status": "SUCCEEDED" if validation["exportAllowed"] else "REJECTED", **validation}
             if _now() >= expires:
                 raise TimeLimitError("the export validation expired")
@@ -155,10 +166,12 @@ def process(table: Any, s3: Any, job_id: str, validation_id: str, judge: ModelPr
         output = {"status": "FAILED", "error": "judge_failed"}
     except (SnapshotUnavailable, InputError, KeyError, ValueError):
         output = {"status": "FAILED", "error": "regenerate_for_export"}
-    except ClientError as error:
-        if _code(error) not in MISSING_OBJECT:
-            raise
-        output = {"status": "FAILED", "error": "regenerate_for_export"}
+    except (BotoCoreError, ClientError) as error:
+        if isinstance(error, ClientError) and _code(error) in MISSING_OBJECT:
+            output = {"status": "FAILED", "error": "regenerate_for_export"}
+        else:
+            LOG.warning("Export validation storage error for %s: %s", validation_id, type(error).__name__)
+            output = {"status": "FAILED", "error": "export_unavailable"}
     try:
         _put(s3, _key(job_id, validation_id, "result"), json.dumps(output).encode(), IfNoneMatch="*")
     except ClientError as error:

@@ -97,16 +97,20 @@ def output_claims(output: dict[str, Any], ctx: RunContext) -> list[tuple[int | N
     return claims
 
 
-def check_output(meter: Meter, judge: ModelProvider | None, output: dict[str, Any], ctx: RunContext) -> Report:
+def check_output(meter: Meter, judge: ModelProvider | None, output: dict[str, Any], ctx: RunContext,
+                 *, require_clean_gate: bool = False) -> Report:
     """The gate's report plus the judge's findings, blocking or warning by code (`BLOCKING_CODES`).
 
-    Without a judge the report says so. A failing judge raises, so an output is never exported as if it was checked.
+    Without a judge the report says so. Export can skip judging a draft the gate already blocked. A failing judge
+    raises, so an output is never exported as if it was checked.
     """
     report = validate_output(output, ctx)
     if not report.schema_valid:
         return report
     if judge is None:
         report.warnings.append(Issue("not-judged", NOT_JUDGED))
+        return report
+    if require_clean_gate and not report.ok:
         return report
     claims = output_claims(output, ctx)
     for start in range(0, len(claims), JUDGE_BATCH):

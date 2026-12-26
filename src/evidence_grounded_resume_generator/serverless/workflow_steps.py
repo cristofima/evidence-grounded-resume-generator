@@ -17,7 +17,7 @@ from datetime import date
 from hashlib import sha256
 from typing import Any
 
-from ..evidence.activity import InputError, load_activity
+from ..evidence.activity import InputError, MAX_BYTES, load_activity
 from ..evidence.context import RunContext, build_context
 from ..evidence.triage import Triage
 from ..generation.prompts import PROMPT_VERSION
@@ -58,8 +58,13 @@ def _write(job_id: str, name: str, value: Any) -> None:
 
 
 def _activity(job_id: str) -> bytes:
-    return handlers._s3_client().get_object(
-        Bucket=os.environ["UPLOAD_BUCKET"], Key=f"uploads/{job_id}/activity.json")["Body"].read()
+    upload = handlers._s3_client().get_object(
+        Bucket=os.environ["UPLOAD_BUCKET"], Key=f"uploads/{job_id}/activity.json")
+    with upload["Body"] as stream:
+        body: bytes = stream.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise InputError(["activity_too_large"])
+    return body
 
 
 def _load(job_id: str) -> tuple[JobRequest, RunContext]:
@@ -178,7 +183,6 @@ def reviewer_step(job_id: str, deadline: Deadline) -> dict[str, Any]:
     clean = report.ok and review["verdict"] == "pass"
     _write(job_id, "review", {
         "review": review, "firstPassClean": clean, "firstPassCodes": sorted(report.codes), "revisionIssues": issues,
-        "firstPassViolations": [str(issue) for issue in report.violations],
         "reviewerModel": reviewer.model_id if request.reviewer and os.environ.get("BEDROCK_REVIEWER_MODEL_ID") else None})
     _save_metrics(job_id, "reviewer", meter, clock)
     return {"clean": clean}
@@ -218,7 +222,6 @@ def finish(job_id: str, deadline: Deadline) -> dict[str, Any]:
         result.first_draft = assemble(draft, ctx)
         result.first_pass_clean = review["firstPassClean"]
         result.first_pass_codes = review["firstPassCodes"]
-        result.first_pass_violations = review["firstPassViolations"]
         result = _finish(result, ctx, started, _read(job_id, "revised") if _exists(job_id, "revised") else draft, judge)
     review = _read(job_id, "review") if ctx.status == "ok" else {}
     data = result_payload(result, ctx, (), review.get("reviewerModel"), context_options(request)["max_triage_batches"])
