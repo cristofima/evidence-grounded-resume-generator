@@ -90,6 +90,7 @@ The same revision for the same job and judge configuration reuses that ID. Poll 
 `FAILED` returns an error code; only `SUCCEEDED` contains Markdown and judge usage. If the activity snapshot is
 unavailable or differs from the one used for generation, regenerate. Without a judge, the legacy route checks only the
 gate and returns `200` or `422` synchronously with `not-judged`; it does not downgrade a job that required a judge.
+An edited draft with a blocking deterministic finding is returned for correction without spending a judge call.
 
 What to expect on the synthetic sample (the same screens, captured against a deployed stack):
 
