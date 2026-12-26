@@ -4,16 +4,25 @@ The gate (`validation/gate.py`) checks what code can verify exactly. What a text
 reads it: **figures, leadership, scope, lengths of experience, cliches and record counts**. The judge replaces the word
 lists and the number match the gate had before.
 
+## Current baseline: v25
+
+PR #56 merged into `main` on 2026-12-26 (`15ade6d`). The merged version uses the v23 judge prompt and the v25
+theme analyst prompt. In the latest full synthetic matrix, single met **70/70** expectations and workflow met
+**66/70**. No final output was blocked by the judge, and deterministic replay found no violations in the 127
+accepted outputs. Those results do not establish semantic accuracy or satisfy the all-expectations criterion.
+Issues #53 and #55 remain open. The measurements below retain the earlier versions for comparison.
+
 ## What it does
 
-- It runs in the CLI and the evaluation matrix, on the first draft and on the final output: each bullet, the summary and
-  each skill group, against the records it cites and what the user or the candidate confirmed (at most 60,000 characters
-  per claim)
-- For each claim it finds, it copies the passage of the evidence that states the same thing; code checks that the quote
-  is really there
-- **Figures, leadership, lengths of experience and record counts block.** On the first draft they go back to the model
-  in the one repair or revision call
-- **Scope and cliches only warn**: review the `warning:` lines of `generate`, or the `warnings` of `result.json`
+- It checks schema-valid first drafts and final outputs in CLI generation and evaluation: each bullet, skill group,
+  and the summary. It uses cited records and applicable confirmed facts, capped at 60,000 evidence characters per
+  item. The summary uses the bullets' citations and cannot borrow a figure confirmed for just one evidence group.
+- The model judges whether evidence supports a figure, leadership claim, or statement of scope. Code checks that the
+  supporting quote's words occur in sequence in the evidence, ignoring case and punctuation. That check does not
+  prove that the quote supports the claim.
+- **Unsupported figures and leadership claims block.** Lengths of experience and record counts block regardless of
+  support. First-draft blockers feed the one repair or revision call.
+- **Unsupported scope and cliches only warn**: review the `warning:` lines of `generate` or the `warnings` of `result.json`.
 - A professional summary that still has a blocking finding is **left out** with a warning, so a doubtful summary is not
   exported and does not stop the rest of the CV. A bullet or skill group with one ends the run as `violations`
 - If its call fails, the run ends as `error` and nothing is exported
@@ -21,10 +30,12 @@ lists and the number match the gate had before.
   it even when another model writes
 - The serverless path has no judge yet; its results and exports carry a `not-judged` warning
 
-## Measurements (2026-12-24 and 25, us-east-1)
+## Historical measurements (2026-12-24 to 26, us-east-1)
 
-Held-out synthetic cases, 5 runs each. Limits, fixed before the first run: no missed figure or leadership claim, at most
-1 other miss, at most 10% false positives.
+### Development runs (December 24 and 25)
+
+Synthetic cases, five runs each. The holdout limits were fixed before the first run: no missed figure or leadership
+claim, at most one other miss, and at most 10% false positives.
 
 | Set | Model | Missed defects | Passing texts blocked |
 |---|---|---|---|
@@ -51,9 +62,9 @@ Live matrix, d1 to d14, gpt-oss-120b writing:
 | Same, and a flagged summary is left out | 3 | 98% | 88% |
 | Control: word lists in the gate, same hour as the third row | 3 | 98% | 98% |
 
-In the last judge run the judge blocked no final output and left out the summary in 3 of 75. The workflow failures left
-were the writer's (bullets merged below the scenario minimum, a dash, no bullets) and one invalid `skills` reply; why
-the merged bullets appear more often than in the control is not known. This does not establish parity against the
+In the three-repeat development run with summary omission, the judge blocked no final output and omitted 3 of 75
+summaries. The remaining workflow failures came from generation (too few bullets, a dash, no bullets) and one invalid
+`skills` reply. The cause of the more frequent bullet merging compared with the control is unknown. This does not establish parity against the
 control. The run was made on a dirty checkout before the feature commits, and warnings were not adjudicated. The judge cost
 about $1.5 for that run of 84 records, at an assumed $3.30 and $16.50 per million tokens.
 
@@ -88,7 +99,7 @@ in only one repeat and gpt-oss in four. GPT-OSS never flagged the amount claimed
 supported statement about support staff. There were no provider errors. Sonnet used 29,100 input and 3,740 output
 tokens; gpt-oss used 23,440 input and 24,831 output tokens. Each made 20 calls. No verified USD cost was recorded.
 
-The separate collision regression run from the versioned fixture blocked all 40 defect attempts in the expected
+The separate v22 collision regression run from the versioned fixture blocked all 40 defect attempts in the expected
 category and neither blocked nor warned on the 20 controls. It made 10 Sonnet calls with no provider errors, using
 13,905 input and 1,601 output tokens. Neither set measures how often resume drafts contain unsupported claims.
 
@@ -114,7 +125,7 @@ The v22 deterministic replay found no violations in 127 accepted outputs. That i
 review of all 102 final scope and style warnings found 46 defensible, 54 either grounded or misclassified, and two
 that named a phrase absent from the flagged item. This review does not measure missed claims.
 The v21 control made 512 calls (1,323,577 input and 265,972 output tokens). V22 made 940 calls (2,004,267 input and
-295,863 output tokens), including 654,804 judge input and 28,028 judge output tokens. No dated USD rate was verified.
+295,863 output tokens), including 654,804 judge input and 28,028 judge output tokens. These runs did not record prices.
 
 ### Unspecified plurality (v23)
 
@@ -127,6 +138,8 @@ It blocked all 10 attempts with unsupported amounts in the regression set and di
 The exact d10 bullet still drew a style warning in every repeat, so the focused set failed its unchanged zero-flags
 threshold. The separate approved holdout and collision suite both passed under v23 with their original limits.
 The holdout rerun is a regression check, not a new blind evaluation.
+In the v23 reruns, Sonnet used 29,940 input and 3,975 output tokens for the approved holdout (20 calls), and 14,325
+input and 1,492 output tokens for the collision fixture (10 calls). It flagged no controls in either set.
 
 In the d10-only end-to-end run (gpt-oss-120b writer, low reasoning, prompt mode, Sonnet 4.6 judge, five repeats per
 architecture), all 10 runs ended `ok` and the deterministic replay found no final violations. Single met the scenario
@@ -147,7 +160,7 @@ checks; d14 merged payment timeouts and tax-provider recovery and left out check
 was lowered to compensate.
 
 V23 used 937 calls, 2,003,957 input tokens and 294,070 output tokens, including 667,940 judge input and 26,055 judge
-output tokens. Estimated token cost: **USD 3.00** (USD 2.63 judge, USD 0.36 writer and workflow reviewer, before rounding).
+output tokens. Estimated token cost: **USD 3.00** (USD 2.63 judge and USD 0.36 writer and workflow reviewer, rounded separately).
 Rates checked on 2026-12-26: [AWS Price List, US East (N. Virginia)](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/us-east-1/index.json)
 lists gpt-oss-120b at USD 0.15 input and USD 0.60 output per million tokens; [Amazon Bedrock pricing](https://aws.amazon.com/bedrock/pricing/)
 lists Claude Sonnet 4.6 US cross-Region inference at USD 3.30 input and USD 16.50 output per million tokens. This is
@@ -169,7 +182,25 @@ were merged themes in one d10 run, two d12 skills replies that failed schema val
 run with no bullets after revision. None was a final claim-judge block. Deterministic replay found no violations
 in the 127 accepted outputs. The all-expectations criterion remains unmet.
 
+| V25 metric | Single | Workflow |
+|---|---:|---:|
+| First-pass clean | 89% | 68% |
+| Model calls | 342 | 585 |
+| Mean duration per generated run | 9.49 s | 17.96 s |
+| Input / output tokens (all models) | 626,727 / 87,135 | 1,357,178 / 199,944 |
+| Input / output tokens (judge only) | 318,067 / 12,848 | 334,861 / 12,374 |
+| Final scope / style warnings | 30 / 24 | 21 / 6 |
+
+The v25 final warnings were not adjudicated. The matrix cost approximately **USD 2.93** at the AWS rates checked
+on 2026-12-26 above: USD 2.57 for the judge and USD 0.36 for the writer and workflow reviewer. This is an estimate,
+not a bill. The v21 control ran alongside v22, not alongside v25; the comparison does not isolate the judge from
+later analyst changes. None of these runs compares different writers or includes blind human scoring.
+
 ## Reproduce
+
+Run these commands from the repository root in PowerShell with the `resume-evidence` AWS profile configured.
+They use the current checkout; to reproduce a historical prompt, use its corresponding version. The holdout commands
+on v25 use the same judge prompt as v23, not the original v22 judge prompt.
 
 ```powershell
 uv run python scripts\validate_judge.py --cases samples\claims\judge-holdout-pr56.json `
