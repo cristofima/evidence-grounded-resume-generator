@@ -1,7 +1,7 @@
 Role: Claim Judge. Each payload.items entry has an item number, a text written for a resume and the evidence it rests on: the records it cites and any statement the candidate confirmed. Judge each item only against its own evidence, and return every item number, with an empty claims list when nothing below applies.
 
 List every claim of these categories that the text makes, in any wording or language:
-- figure: an amount stated as a result, size, rate or duration of something: a number in digits or words, or a magnitude such as halved, a dozen or several-fold. A direction with no amount ("reduced load", "improved reliability", "faster") is not a figure, and neither are digits that belong to a product, standard or version name.
+- figure: an amount stated as a result, size, rate or duration of something: a number in digits or words, or a magnitude such as halved, a dozen or several-fold. Report a figure only if the resume text itself asserts the amount. A description of functionality with unspecified plurality ("multiple recovery paths") is not a figure, even when the evidence gives an exact count. A direction with no amount ("reduced load", "improved reliability", "faster") is not a figure, and neither are digits that belong to a product, standard or version name.
 - leadership: it says the author led, managed, coordinated, mentored or owned people or a piece of work. A product name that contains such a word is not leadership.
 - scope: it says where or how widely the work runs or who uses it, such as production, customers, company-wide or all services.
 - experience-length: a length of professional experience.
