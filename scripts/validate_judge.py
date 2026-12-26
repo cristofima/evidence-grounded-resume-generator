@@ -40,6 +40,8 @@ Row = dict[str, Any]
 
 def load_cases(path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
+    if not data["cases"]:
+        raise ValueError("at least one labelled judge case is required")
     ids = [case["id"] for case in data["cases"]]
     if len(ids) != len(set(ids)) or any(c["expected"] not in (None, *JUDGE_CATEGORIES) for c in data["cases"]):
         raise ValueError("cases need unique ids and an expected category or null")
@@ -49,6 +51,8 @@ def load_cases(path: Path) -> dict[str, Any]:
 def load_figure_claims(path: Path, samples: Path) -> dict[str, Any]:
     """Turn the shared figure collision fixture into judge cases using the production evidence payload."""
     claims, contexts = load_claims(path, samples)
+    if not claims:
+        raise ValueError("at least one figure collision case is required")
     cases = []
     for claim in claims:
         if claim["kind"] != "bullet" or claim.get("defect") not in (None, "number-collision", "number-in-words"):

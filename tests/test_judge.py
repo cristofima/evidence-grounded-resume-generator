@@ -154,3 +154,12 @@ def test_cli_saves_failed_verdict_and_exits_nonzero(monkeypatch, tmp_path):
     saved, = tmp_path.glob("judge-*.json")
     run = json.loads(saved.read_text(encoding="utf-8"))["run"]
     assert run["complete"] and not run["verdict"]["passed"]
+
+
+def test_empty_holdout_is_rejected_before_creating_bedrock_clients(monkeypatch, tmp_path):
+    path = tmp_path / "cases.json"
+    path.write_text('{"cases": []}', encoding="utf-8")
+    monkeypatch.setattr(validate_judge, "bedrock_clients", lambda *_: pytest.fail("unexpected AWS client"))
+
+    with pytest.raises(ValueError, match="at least one labelled judge case"):
+        validate_judge.main(["--cases", str(path)])
