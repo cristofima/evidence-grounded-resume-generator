@@ -13,7 +13,7 @@ against that evidence before it can be exported. One codebase serves two experim
 
 ![Pipeline: validate, triage, apply judgments, generate, gate and export, with the repair loop and the candidate answers; model steps in violet, code steps in green](docs/images/pipeline-model-vs-code.png)
 
-*Where the model judges (triage and generation) and where code decides. The gate decides what is exportable.*
+*The pipeline before the claim judge was added. The deterministic gate still applies in every path.*
 
 In order, with what the figure leaves out:
 
@@ -350,8 +350,9 @@ embellishment happens; only a stronger reviewer or human scoring measures it.
   excluded from prompts and cannot be cited, unknown IDs are ignored, and records the model leaves out can never
   support a bullet. A commit normally stays with its pull request; if the PR is flagged, the PR is excluded and its
   commits remain separate evidence because the linked issue text is attached only to the PR. A model that misses an
-  injection leaves the record in; the gate still checks every output figure, count and identifier, but this is a
-  weaker guarantee than the regex filter it replaces. The saved triage (IDs only) lets any run be replayed offline.
+  injection leaves the record in. The gate still checks identifiers; figures and record counts are checked by the
+  claim judge only in the CLI and evaluation matrix. Saved triage (IDs only) lets the deterministic checks be replayed
+  offline, not the claim judge.
 - Skills carry a literal evidence quote instead of being matched against a vocabulary, so any name a model gives a
   skill is judged by whether its proof exists. A skill whose quote is not in the evidence blocks the first draft and
   triggers the repair; if it is still unproven in the final output it is left out with a warning, not exported. Cited

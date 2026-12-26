@@ -161,7 +161,7 @@ uv run resume-evidence generate ... --ledger private-exports\my-run\ledger.json 
 - **Answers.** In the interactive prompt: empty skips, `no number` closes a figure question, `not mine` removes a pull
   request and its commits (attribution), `YYYY-MM YYYY-MM` removes a date range (period), anything else is a statement.
   `--file` takes a JSON list. A figure or scope statement reaches the writing steps and the reviewer only next to its
-  own group, and the gate allows its figures only in bullets that cite that group.
+  own group. The claim judge sees candidate-confirmed figures only for bullets citing that group.
 
 The ledger holds IDs, grades, short theme names, questions and your answers, never evidence text. Keep it out of
 version control, like the exports. A ledger written before themes existed (version 1) is upgraded on load: its

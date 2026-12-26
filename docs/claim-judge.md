@@ -33,9 +33,13 @@ Held-out synthetic cases, 5 runs each. Limits, fixed before the first run: no mi
 | 16 cases in the writer's style | Claude Sonnet 4.6, final prompt | 0 of 6 | 0 of 10 |
 | 12 collision claims (`collision-claims.json`), 5 runs | Claude Sonnet 4.6, final prompt | 0 of 8 | 0 of 4 |
 
-The collision claims are not blind: several are also development cases. The second set was added after the first one missed what happened on real writer output. It also got scope or cliche
-warnings on 6 of its 10 passing texts, over the 10% limit if warnings counted. The first set is no longer blind: the
-prompt changed after it had been run. Both sets were written by an AI assistant.
+The collision claims are not blind: several are also development cases. Across five repeats, the judge blocked all 40
+defect attempts and none of the 20 control attempts. The saved run used an intermediate case file; the command below
+rebuilds the cases from the versioned fixture with the production evidence formatter. This is a regression test set,
+not an estimate of how often writers invent a figure. The writer-style set was added after the short set missed what
+happened on real writer output. It received scope or cliche warnings on 6 of its 10 passing texts, failing the original
+10% limit, which counts warnings. The short set is no longer blind: the prompt changed after it had been run. Both sets
+were written by an AI assistant.
 
 Live matrix, d1 to d14, gpt-oss-120b writing:
 
@@ -49,8 +53,12 @@ Live matrix, d1 to d14, gpt-oss-120b writing:
 
 In the last judge run the judge blocked no final output and left out the summary in 3 of 75. The workflow failures left
 were the writer's (bullets merged below the scenario minimum, a dash, no bullets) and one invalid `skills` reply; why
-the merged bullets appear more often than in the control is not known. Warnings were not adjudicated. The judge cost
+the merged bullets appear more often than in the control is not known. This does not establish parity against the
+control. The run was made on a dirty checkout before the feature commits, and warnings were not adjudicated. The judge cost
 about $1.5 for that run of 84 records, at an assumed $3.30 and $16.50 per million tokens.
+
+Offline replay on the feature branch found no deterministic violations in the 75 accepted outputs. Their first drafts
+had six deterministic violations. This replay does not validate the judge's semantic findings.
 
 ## Reproduce
 
@@ -60,3 +68,14 @@ uv run python scripts\validate_judge.py --cases samples\claims\judge-holdout-wri
 ```
 
 `samples/claims/judge-dev.json` was used to adjust the prompt; `judge-holdout.json` is the 40-case set.
+
+To run the number-collision regression cases from their cited synthetic records:
+
+```powershell
+uv run python scripts\validate_judge.py --figure-claims samples\claims\collision-claims.json `
+    --profile resume-evidence --model-id us.anthropic.claude-sonnet-4-6 --runs 5
+```
+
+A detection must match the expected category. The report counts warning and blocking runs separately, and an evaluation
+with failed calls or a missed threshold exits nonzero after saving its results. `scripts/revalidate.py` replays only the
+deterministic gate; it does not repeat or adjudicate the judge's semantic findings.

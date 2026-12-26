@@ -5,16 +5,16 @@ each step works internally; the module docstrings, the [README](README.md) and [
 
 ## Idea
 
-A model writes skills, a summary and experience bullets from a person's own commits and pull requests. Deterministic code
-then proves every claim against that evidence, and only a result that passes the gate is exported as Markdown. The model does
-the judgment with many valid forms (what reads like an instruction, which records belong together, which skill a text
-shows). Code does what it can verify (schemas, limits, the confirmed period, which IDs exist, figures, identifiers, style).
+A model writes skills, a summary and experience bullets from a person's own commits and pull requests. The deterministic
+gate checks schemas, limits, the confirmed period, IDs, identifiers and literal skill quotes. In the CLI and evaluation
+matrix, the [claim judge](docs/claim-judge.md) can also block unsupported figures and other specified claims, but cannot
+override the gate. Serverless does not run the claim judge and marks results and exports `not-judged`.
 
 ## Pipeline
 
 ![Pipeline: validate, triage, apply judgments, generate, gate and export, with the repair loop and the candidate answers; model steps in violet, code steps in green](docs/images/pipeline-model-vs-code.png)
 
-*Where the model judges (triage and generation) and where code decides. The gate decides what is exportable.*
+*The pipeline before the claim judge was added. The gate still applies in every path.*
 
 What the figure leaves to the text:
 
@@ -23,8 +23,8 @@ What the figure leaves to the text:
 - With a ledger, a shared step after the triage places each group in a stable theme and asks the candidate what the evidence
   leaves unclear; the answers are the "Your answers" box in the figure.
 - Generation output goes through `assemble`, which takes employer, role and dates from the user, whatever the model wrote.
-- On gate violations there is one repair (`single`) or one revision (`workflow`); a result that still fails is refused, not
-  exported.
+- Gate violations and blocking judge findings can trigger one repair (`single`) or one revision (`workflow`). A final
+  summary with a blocking judge finding is omitted; remaining violations prevent export.
 
 Both architectures share the triage, the constraints prompt, the schema, the gate and the repair budget. The only independent
 variable in the comparison is the architecture: `single` is one writing call, `workflow` is a fixed sequence of specialized
