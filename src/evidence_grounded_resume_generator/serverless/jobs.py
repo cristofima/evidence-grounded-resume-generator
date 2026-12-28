@@ -201,6 +201,12 @@ def validate_edited_output(
         "exportAllowed": report.ok,
         "violations": [str(issue) for issue in report.violations],
         "warnings": [str(issue) for issue in report.warnings],
+        "bulletFindings": [
+            {"bulletIndex": issue.bullet, "severity": severity, "code": issue.code,
+             "message": issue.message, "display": str(issue)}
+            for severity, issues in (("error", report.violations), ("warning", report.warnings))
+            for issue in issues if issue.bullet is not None
+        ],
     }
     if judge:
         result.update(judgeModel=judge.model_id, promptVersion=PROMPT_VERSION, metrics={

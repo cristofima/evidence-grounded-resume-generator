@@ -237,6 +237,7 @@ def test_async_export_blocks_an_edited_summary_then_validates_exact_correction(
     process(invalid)
     _, rejected = read(invalid)
     assert rejected["status"] == "REJECTED" and "unsupported-figure" in str(rejected["violations"])
+    assert rejected["bulletFindings"] == []
     assert "markdown" not in rejected
     checks = judge.checks
     assert submit("Improved release throughput by 30%.") == invalid
@@ -571,6 +572,9 @@ def test_export_route_withholds_markdown_when_edited_content_fails_the_gate(
     assert response["statusCode"] == 422
     assert body["exportAllowed"] is False
     assert any("blocked-identifier" in issue for issue in body["violations"])
+    finding = next(item for item in body["bulletFindings"] if item["code"] == "blocked-identifier")
+    assert finding["bulletIndex"] == 0 and finding["severity"] == "error"
+    assert finding["display"] in body["violations"]
     assert "markdown" not in body
 
 
