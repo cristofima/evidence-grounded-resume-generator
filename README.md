@@ -408,6 +408,14 @@ aws iam create-policy --policy-name ResumeEvidenceBedrock --policy-document file
 
 ## Status
 
+### Matched synthetic comparison (prompt v25)
+
+In `us-east-1`, three repeats of 14 synthetic scenarios per arm met expectations in 39/42 single and
+37/42 workflow attempts with gpt-oss-120b, and in 33/42 single and 34/42 workflow attempts with Claude Sonnet 4.6.
+All arms used Sonnet 4.6 as the claim judge. Twelve Sonnet calls were throttled in the third repeat. Deterministic
+replay found no violations in 139 accepted outputs; this does not measure semantic accuracy. Human scoring is pending.
+These results do not establish a ranking of architectures or models.
+
 ### Historical baseline (prompt v2)
 
 Live results, gpt-oss-120b (`us-east-1`, `--reasoning-effort low`, prompt v2 for the workflow, 5 runs per scenario,
