@@ -219,6 +219,9 @@ profile. AWS credentials never enter the browser.
 
 *The evidence drawer of one statement. Evidence is shown as text and never interpreted as markup.*
 
+The [deployment guide's Export API section](docs/deployment.md#export-api) shows how the review screen flags an
+unsupported edit and makes the corrected revision available to download after validation.
+
 ```mermaid
 sequenceDiagram
     Browser->>Local proxy: POST /api/jobs

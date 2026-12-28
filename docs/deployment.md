@@ -96,13 +96,19 @@ Edited-draft validation results may include `bulletFindings`: objects with a zer
 (`error` or `warning`), `code`, `message`, and `display` matching the corresponding entry in `violations` or
 `warnings`. The original arrays remain available for older clients and for findings without a bullet location.
 
-What to expect on the synthetic sample (the same screens, captured against a deployed stack):
+What to expect when using synthetic data against a deployed stack:
 
 ![Start screen with the form for company, role, dates and the activity file](images/review-ui-start.png)
 
 ![An answered question shown in the drawer of its theme](images/review-ui-answer-in-drawer.png)
 
-![The export area after the server-side gate passed, with the Download Markdown link](images/review-ui-export.png)
+An unsupported figure leaves the bullet editable and shows the finding next to it. No Markdown is available for that revision.
+
+![An editable bullet with an inline finding that the cited evidence does not support a 97% improvement](images/review-ui-export-blocked.png)
+
+After removing the unsupported claim and validating again, the corrected revision is ready to download.
+
+![The corrected bullet, confirmation that the revision is ready, and the Download Markdown link](images/review-ui-export.png)
 
 The browser never receives AWS credentials: the local server signs each request with your profile.
 
