@@ -87,18 +87,28 @@ Open `http://localhost:5173` and, with a synthetic file such as `samples\d12-can
 With a judge configured, `POST /jobs/{jobId}/export` accepts `{"output": ...}` and returns `202` with `validationId`.
 The same revision for the same job and judge configuration reuses that ID. Poll the IAM-authorized
 `GET /jobs/{jobId}/export/{validationId}` as the job owner. `PENDING` has no output; `REJECTED` returns findings;
-`FAILED` returns an error code; only `SUCCEEDED` contains Markdown and judge usage. If the activity snapshot is
+`FAILED` returns an error code; only `SUCCEEDED` contains Markdown. If the activity snapshot is
 unavailable or differs from the one used for generation, regenerate. Without a judge, the legacy route checks only the
 gate and returns `200` or `422` synchronously with `not-judged`; it does not downgrade a job that required a judge.
 An edited draft with a blocking deterministic finding is returned for correction without spending a judge call.
 
-What to expect on the synthetic sample (the same screens, captured against a deployed stack):
+Edited-draft validation results may include `bulletFindings`: objects with a zero-based `bulletIndex`, `severity`
+(`error` or `warning`), `code`, `message`, and `display` matching the corresponding entry in `violations` or
+`warnings`. The original arrays remain available for older clients and for findings without a bullet location.
+
+What to expect when using synthetic data against a deployed stack:
 
 ![Start screen with the form for company, role, dates and the activity file](images/review-ui-start.png)
 
 ![An answered question shown in the drawer of its theme](images/review-ui-answer-in-drawer.png)
 
-![The export area after the server-side gate passed, with the Download Markdown link](images/review-ui-export.png)
+An unsupported figure leaves the bullet editable and shows the finding next to it. No Markdown is available for that revision.
+
+![An editable bullet with an inline finding that the cited evidence does not support a 97% improvement](images/review-ui-export-blocked.png)
+
+After removing the unsupported claim and validating again, the corrected revision is ready to download.
+
+![The corrected bullet, confirmation that the revision is ready, and the Download Markdown link](images/review-ui-export.png)
 
 The browser never receives AWS credentials: the local server signs each request with your profile.
 

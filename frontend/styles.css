@@ -376,6 +376,11 @@ h1 em {
 .finding::before { content: "•"; color: var(--orange); font-weight: 700; }
 .finding.warning { color: #69756e; }
 .finding.warning::before { color: #b48b47; }
+.inline-findings { margin-top: 8px; }
+.finding-jump { color: var(--green); text-decoration: underline; }
+.edit-control[aria-invalid="true"] { border-color: #8c4c32; }
+.export-status { margin: 12px 0; }
+.export-row [aria-disabled="true"] { opacity: 0.65; cursor: wait; }
 .gate-banner {
   display: flex;
   align-items: flex-start;

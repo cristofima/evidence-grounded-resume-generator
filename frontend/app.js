@@ -96,24 +96,43 @@ function invalidateDownload() {
 function clearExportVerdict() {
   gateReport = null;
   invalidateDownload();
-  reviewContent.querySelectorAll(".validation-result").forEach((element) => element.remove());
+  reviewContent.querySelectorAll(".validation-result, .inline-findings").forEach((element) => element.remove());
+  reviewContent.querySelectorAll("[data-bullet-index]").forEach((field) => {
+    field.removeAttribute("aria-describedby");
+    field.removeAttribute("aria-invalid");
+  });
+}
+
+function setExportStatus(message, kind = "busy") {
+  const status = document.querySelector("#export-status");
+  if (!status) return;
+  status.dataset.kind = kind;
+  status.textContent = message;
 }
 
 function invalidateExport() {
   exportAttempt += 1;
   clearExportVerdict();
   const button = reviewContent.querySelector(".export-row button");
-  if (button) button.disabled = false;
+  if (button) button.removeAttribute("aria-disabled");
   hideStatus();
+  setExportStatus("Changes not checked. Validate this revision before downloading.");
 }
 
-function addFindingSection(parent, title, findings, warning = false) {
+function addFindingSection(parent, title, findings, warning = false, targets = new Map()) {
   if (!Array.isArray(findings) || findings.length === 0) return;
   const section = node("div", "review-card");
   section.append(node("h3", "", title));
   const list = node("ul", "finding-list");
   findings.forEach((finding) => {
     const item = node("li", `finding${warning ? " warning" : ""}`, finding);
+    const field = targets.get(finding);
+    if (field) {
+      const jump = node("button", "text-button finding-jump", `Go to bullet ${Number(field.dataset.bulletIndex) + 1}`);
+      jump.type = "button";
+      jump.addEventListener("click", () => field.focus());
+      item.append(" ", jump);
+    }
     list.append(item);
   });
   section.append(list);
@@ -273,12 +292,13 @@ function renderBullets(parent) {
       currentOutput.experience.bullets.splice(index, 1);
       renderReview();
     });
-    addField(card, "Experience statement", bullet.text, {
+    const field = addField(card, "Experience statement", bullet.text, {
       multiline: true,
       rows: 3,
       maxLength: 400,
       update: (value) => { bullet.text = value; },
     });
+    field.dataset.bulletIndex = index;
     list.append(card);
   });
   if (currentOutput.experience.bullets.length === 0) {
@@ -288,7 +308,42 @@ function renderBullets(parent) {
   parent.append(section);
 }
 
+function renderExportFindings() {
+  if (!gateReport) return;
+  const { violations, warnings, bulletFindings } = gateReport;
+  const fields = reviewContent.querySelectorAll("[data-bullet-index]");
+  const errors = new Map();
+  const notes = new Map();
+  for (const finding of Array.isArray(bulletFindings) ? bulletFindings : []) {
+    if (!finding || !Number.isInteger(finding.bulletIndex) || finding.bulletIndex < 0
+        || typeof finding.message !== "string") continue;
+    const field = fields[finding.bulletIndex];
+    const isError = finding.severity === "error";
+    if (!field || (!isError && finding.severity !== "warning")
+        || !(isError ? violations : warnings).includes(finding.display)) continue;
+    let list = field.nextElementSibling;
+    if (!list?.classList.contains("inline-findings")) {
+      list = node("ul", "finding-list inline-findings");
+      list.id = `bullet-findings-${finding.bulletIndex}`;
+      field.after(list);
+      field.setAttribute("aria-describedby", list.id);
+    }
+    if (isError) field.setAttribute("aria-invalid", "true");
+    list.append(node("li", `finding${isError ? "" : " warning"}`, `${isError ? "Fix: " : "Note: "}${finding.message}`));
+    (isError ? errors : notes).set(finding.display, field);
+  }
+  const verdict = node("div", "validation-result");
+  addFindingSection(verdict, "Validation findings", violations, false, errors);
+  addFindingSection(verdict, "Review notes", warnings.filter((warning) =>
+    notes.has(warning) || !(currentOutput.warnings || []).includes(warning)), true, notes);
+  reviewContent.querySelector(".export-row").before(verdict);
+}
+
 function renderReview() {
+  const previousStatus = document.querySelector("#export-status");
+  const exportStatus = previousStatus || node("p", "status-message export-status");
+  exportStatus.id = "export-status";
+  exportStatus.setAttribute("role", "status");
   invalidateDownload();
   reviewContent.replaceChildren();
   if (!currentOutput) return;
@@ -308,20 +363,7 @@ function renderReview() {
   renderSkills(reviewContent);
   renderBullets(reviewContent);
   addFindingSection(reviewContent, "Generation notes", output.warnings, true);
-  if (gateReport) {
-    const verdict = node("div", "validation-result");
-    addFindingSection(verdict, "Validation findings", gateReport.violations);
-    const notes = gateReport.warnings.filter((warning) => !(output.warnings || []).includes(warning));
-    addFindingSection(verdict, "Review notes", notes, true);
-    const gate = node("div", `gate-banner${gateReport.exportAllowed ? "" : " blocked"}`);
-    gate.append(node("span", "gate-icon", gateReport.exportAllowed ? "✓" : "!"));
-    gate.append(node("span", "", gateReport.exportAllowed
-      ? "This draft passed validation. Validate the current text before downloading."
-      : "This draft is not exportable yet. Correct the findings, then validate it again."));
-    verdict.append(gate);
-    reviewContent.append(verdict);
-  }
-
+  reviewContent.append(exportStatus);
   const exportRow = node("div", "export-row");
   exportRow.append(node("p", "export-note", judgeEnabled
     ? "The server checks this exact draft against its original evidence. If it blocks a claim, correct or remove it before trying again."
@@ -331,6 +373,7 @@ function renderReview() {
   exportButton.addEventListener("click", exportMarkdown);
   exportRow.append(exportButton);
   reviewContent.append(exportRow);
+  renderExportFindings();
 }
 
 function renderResult(result, jobId) {
@@ -355,6 +398,10 @@ function renderResult(result, jobId) {
     exportAllowed: Boolean(result.exportAllowed),
   };
   renderReview();
+  setExportStatus(gateReport.exportAllowed
+    ? "Draft ready to review. Validate the current text before downloading."
+    : "This draft is not exportable yet. Correct the findings, then validate it again.",
+  gateReport.exportAllowed ? "busy" : "error");
 }
 
 function setJobStatus(status) {
@@ -459,15 +506,15 @@ async function waitForExport(path, validationId, stillCurrent) {
 
 async function exportMarkdown() {
   const button = reviewContent.querySelector(".export-row button");
-  if (!activeJobId || !currentOutput || !button) return;
+  if (!activeJobId || !currentOutput || !button || button.getAttribute("aria-disabled") === "true") return;
   const draft = JSON.stringify(currentOutput);
   const attempt = ++exportAttempt;
   const jobId = activeJobId;
   const path = `/api/jobs/${encodeURIComponent(jobId)}/export`;
   const stillCurrent = () => attempt === exportAttempt;
   clearExportVerdict();
-  button.disabled = true;
-  setStatus("Submitting the current draft for validation.");
+  button.setAttribute("aria-disabled", "true");
+  setExportStatus("Validating this revision. You can keep editing while it runs.");
   try {
     let result = await api(path, {
       method: "POST",
@@ -476,7 +523,6 @@ async function exportMarkdown() {
     if (!stillCurrent()) return;
     if (result.validationId) {
       judgeEnabled = true;
-      setStatus("Checking this draft against its evidence. You can continue editing while it runs.");
       result = await waitForExport(path, result.validationId, stillCurrent);
     }
     if (!result || !stillCurrent()) return;
@@ -484,12 +530,16 @@ async function exportMarkdown() {
     gateReport = {
       violations: result.violations || [],
       warnings: result.warnings || [],
+      bulletFindings: result.bulletFindings,
       exportAllowed: Boolean(result.exportAllowed),
     };
-    renderReview();
-    if (!result.exportAllowed || typeof result.markdown !== "string") {
-      setStatus("Export blocked. Correct or remove the flagged text, then validate again.", "error");
+    renderExportFindings();
+    if (!result.exportAllowed) {
+      setExportStatus("Export blocked. Correct or remove the flagged text, then validate again.", "error");
       return;
+    }
+    if (typeof result.markdown !== "string") {
+      throw new Error("The server returned no Markdown. Validate this revision again before downloading.");
     }
     const blob = new Blob([result.markdown], { type: "text/markdown;charset=utf-8" });
     const link = node("a", "button button-secondary", "Download Markdown");
@@ -497,13 +547,13 @@ async function exportMarkdown() {
     link.href = URL.createObjectURL(blob);
     link.download = `resume-evidence-${jobId.slice(0, 8)}.md`;
     reviewContent.querySelector(".export-row").append(link);
-    setStatus("This revision passed validation. Use the download button to save the Markdown.", "success");
+    setExportStatus("This revision is ready to download.", "success");
   } catch (error) {
-    if (stillCurrent()) setStatus(friendlyError(error), "error");
+    if (stillCurrent()) setExportStatus(friendlyError(error), "error");
   } finally {
     if (stillCurrent()) {
       const currentButton = reviewContent.querySelector(".export-row button");
-      if (currentButton) currentButton.disabled = false;
+      if (currentButton) currentButton.removeAttribute("aria-disabled");
     }
   }
 }
@@ -525,6 +575,7 @@ const RECORD_TYPES = { pull_request: "Pull request", commit: "Commit", adr: "Dec
 const questionsSection = document.querySelector("#questions-section");
 const questionsContent = document.querySelector("#questions-content");
 const questionsCount = document.querySelector("#questions-count");
+const answerStatus = document.querySelector("#answer-status");
 
 let ledgerId = null;
 let ledgerData = null;
@@ -585,6 +636,8 @@ function answerRequest(item, card) {
     const buttons = card.querySelectorAll("button");
     const message = card.querySelector(".question-error");
     message.textContent = "";
+    const focusedBeforeSave = document.activeElement;
+    const hadFocus = card.contains(focusedBeforeSave);
     buttons.forEach((button) => { button.disabled = true; });
     try {
       const result = await api(ledgerPath(ledgerId, "answers"), {
@@ -596,7 +649,13 @@ function answerRequest(item, card) {
         return;
       }
       ledgerData = result;
+      const restoreFocus = card.contains(document.activeElement)
+        || (hadFocus && document.activeElement === document.body);
       renderQuestions();
+      answerStatus.textContent = item.skip
+        ? "Question skipped."
+        : "Answer saved. Generate again to apply it to your draft.";
+      if (restoreFocus) answerStatus.focus();
     } catch (error) {
       message.textContent = friendlyError(error);
     } finally {
@@ -715,6 +774,8 @@ function regenerate() {
     form.elements.activity.focus();
     return;
   }
+  if (currentOutput && !window.confirm("Generating again replaces the current draft, including manual edits. Continue?")) return;
+  answerStatus.textContent = "";
   form.requestSubmit();
 }
 
